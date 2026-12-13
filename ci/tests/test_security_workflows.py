@@ -60,12 +60,9 @@ LEGACY_TRACKED_RECEIPTS = frozenset(
 #   .receipts/bot-02-risk/risk-limits-2026-12-13.json.
 # - PR 4 (2026-12-13): owner-merged Helius paper RPC, force-tracked as
 #   .receipts/bot-02-risk/helius-rpc.json.
-# - Owner request (2026-12-13): CLI paper buys and sells from a verified curve
-#   read, force-tracked as .receipts/bot-02-risk/cli-paper-curve.json.
 OWNER_ADMITTED_RECEIPTS = frozenset(
     {
         ".receipts/bot-02-risk/00058-github-hosted-runners.json",
-        ".receipts/bot-02-risk/cli-paper-curve.json",
         ".receipts/bot-02-risk/helius-rpc.json",
         ".receipts/bot-02-risk/risk-limits-2026-12-13.json",
     }
