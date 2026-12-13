@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from pumpgrok.cli.codes import (
-    _TRADE_UNAVAILABLE,
     DATASET_NAME_RE,
     EXIT_CONFIG,
     EXIT_LIVE,
@@ -27,12 +26,12 @@ from pumpgrok.cli.errors import (
     _say,
     _tool_error,
 )
+from pumpgrok.cli.paper_trade import run_paper_trade
 from pumpgrok.cli.validators import (
     _human_by,
     _mint,
     _mint_approval_id,
     _utc_now,
-    size_sol_to_lamports,
 )
 from pumpgrok.cli.wiring import (
     _call_use,
@@ -342,26 +341,8 @@ def _skip_cycle(source: Path, settings: Settings, wake_mode: str) -> int:
 
 
 def _paper(args: argparse.Namespace, settings: Settings) -> int:
-    """Paper trade: seat authorization first, then refuse with code ``unavailable``.
-
-    The forbidden-owner guard and the registry grant check (``find``) run before
-    the refusal, so forbidden and operator seats keep their existing codes. Only a
-    seat allowed to trade reaches the refusal. No tool is invoked and nothing is
-    written: no curve price source is bound on the CLI and the RPC curve layout is
-    ASSUMED.
-    """
-    verb = f"paper {args.cmd}"
-    refused = _refuse_forbidden_seat(args.seat, verb)
-    if refused is not None:
-        return refused
-    if size_sol_to_lamports(args.size_sol) > settings.risk.paper_equity_lamports:
-        _say(sys.stderr, "usage error: --size-sol exceeds paper equity")
-        return EXIT_CONFIG
-
-    async def use(_tools: list[Tool]) -> int:
-        return _tool_error(verb, "unavailable", _TRADE_UNAVAILABLE)
-
-    return _run_wired(verb, args.seat, settings, ("exec.simulate", "exec.place"), use)
+    """Paper buy or sell: one order through quote, simulate and place."""
+    return run_paper_trade(args, settings)
 
 
 def _set_autonomy(policy: str, by: str, settings: Settings) -> int:

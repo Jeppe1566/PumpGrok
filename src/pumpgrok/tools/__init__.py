@@ -337,6 +337,7 @@ def build_operator_registry(
     p_drop: float = 0.0,  # CLI default: deterministic confirms; replay passes seeded curves
     seed: int | None = None,  # composition-root seed (INT-05); defaults to settings.replay.seed
     operator_gate: Callable[[str, str], bool] | None = None,  # ONB-04 gate; opt-in
+    on_adapter: Callable[[object], None] | None = None,  # paper CLI keeps the adapter to mark
 ) -> tuple[ToolRegistry, dict[str, BotManifest], httpx.AsyncClient]:
     """Compose the full 37-tool operator registry (TOOL-011, R63).
 
@@ -430,6 +431,8 @@ def build_operator_registry(
     engine.attach_flatten_hook(
         flatten_hook_for(store, adapter.inflight_barrier, adapter.close_position)
     )
+    if on_adapter is not None:
+        on_adapter(adapter)
     bank = MemoryBank(data_dir / "memory.jsonl")
 
     register_read_tools(reg, rpc)

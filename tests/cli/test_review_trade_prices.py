@@ -1,10 +1,9 @@
-"""Review finding 12: CLI paper trades refuse explicitly until a curve source is verified.
+"""CLI paper trades fail closed when the bonding-curve read cannot be verified.
 
-The operator CLI binds no curve price source and the RPC curve layout is ASSUMED, so no paper
-fill can be priced honestly from the CLI. An allowed trading seat reaches the seat guard
-(forbidden owners, then the registry grant check) and is then refused with code ``unavailable``
-(exit 1, the CLI refusal convention). The refusal runs before any tool, adapter or ledger
-write, and writes no ledger event. Offline; no network.
+An allowed trading seat reaches the seat guard (forbidden owners, then the
+registry grant check). With the network blocked, the curve read fails closed
+with code ``curve_unavailable`` (exit 1) and writes no ledger event. Offline;
+no network.
 """
 
 from __future__ import annotations
@@ -86,7 +85,7 @@ def _ledger_events(tmp_path: Path) -> list[dict[str, object]]:
 
 
 @pytest.mark.parametrize("side", ["buy", "sell"])
-def test_approved_paper_trade_refused_unavailable_before_any_write(
+def test_approved_paper_trade_fails_closed_before_any_write(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -121,11 +120,11 @@ def test_approved_paper_trade_refused_unavailable_before_any_write(
     payload = json.loads(captured.out)
     assert payload == {
         "ok": False,
-        "code": "unavailable",
+        "code": "curve_unavailable",
         "message": payload["message"],
     }
-    assert "verified curve price source" in payload["message"]
-    assert f"paper {side} failed: unavailable" in captured.err
+    assert "curve read failed" in payload["message"]
+    assert f"paper {side} failed: curve_unavailable" in captured.err
     after = _ledger_events(tmp_path)
     assert after == before
     kinds = [event["type"] for event in after]

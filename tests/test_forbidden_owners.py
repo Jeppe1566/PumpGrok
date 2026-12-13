@@ -95,15 +95,15 @@ def test_forbidden_seats_refused_on_state(
 def test_allowed_seat_refused_unavailable_on_paper(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # bot-04-sniper is not a forbidden owner and holds exec.simulate and exec.place, so the
-    # seat guard passes and the trade is refused as unavailable (exit 1). Operator seats
-    # (desk) keep permission_denied; see tests/test_tools_cli.py. No OrderPlaced is written.
+    # bot-04-sniper is not a forbidden owner and holds the exec tools, so the seat
+    # guard passes. With the network blocked the curve read fails closed (exit 1).
+    # Operator seats (desk) keep permission_denied; see tests/test_tools_cli.py.
     code = _paper_verb(tmp_path, monkeypatch, "buy", "bot-04-sniper")
     assert code == EXIT_CONFIG
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["ok"] is False
-    assert payload["code"] == "unavailable"
+    assert payload["code"] == "curve_unavailable"
 
 
 def test_bad_ticket_is_usage_error(
