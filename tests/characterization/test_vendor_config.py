@@ -149,7 +149,7 @@ def test_paper_overlay_carries_nine_risk_keys() -> None:
         "max_trades_per_day",
         "liquidity_floor_multiple",
         "partial_fill_fraction",
-      "paper_equity_sol"
+        "paper_equity_sol",
     }
 
 

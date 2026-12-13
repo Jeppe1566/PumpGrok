@@ -54,6 +54,18 @@ def _slippage_bps(value: str) -> int:
     return bps
 
 
+def _phrase_size(value: str) -> str:
+    """Validate a phrase size token and keep the operator's exact spelling."""
+    _size_sol(value)
+    return value
+
+
+def _phrase_slippage(value: str) -> str:
+    """Validate a phrase slippage token and keep the operator's exact spelling."""
+    _slippage_bps(value)
+    return value
+
+
 def _approval_id(value: str) -> str:
     if not APPROVAL_RE.fullmatch(value):
         raise UsageError("bad --approval-id: want apr-<26 char ULID>")

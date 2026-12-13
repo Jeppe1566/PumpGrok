@@ -7,7 +7,15 @@ import logging
 from typing import TYPE_CHECKING
 
 from pumpgrok.cli.errors import _Parser
-from pumpgrok.cli.validators import _approval_id, _mint, _size_sol, _slippage_bps, _ticket
+from pumpgrok.cli.validators import (
+    _approval_id,
+    _mint,
+    _phrase_size,
+    _phrase_slippage,
+    _size_sol,
+    _slippage_bps,
+    _ticket,
+)
 from pumpgrok.config.sections.v4 import WAKE_MODES
 
 log = logging.getLogger("pumpgrok.cli")
@@ -154,8 +162,10 @@ def _add_journal_ticket(verbs: _VerbsAction, mode_option: _Parser) -> None:
     journal_rollup.add_argument("--weekly", action="store_true", help="roll up this week")
     ticket = verbs.add_parser("ticket", parents=[mode_option], help="ticket verbs")
     ticket_cmd = ticket.add_subparsers(dest="cmd", required=True, metavar="TICKET")
-    ticket_cmd.add_parser("next", help="allocate the next ticket id")
-    ticket_create = ticket_cmd.add_parser("create", help="draft a ticket")
+    ticket_cmd.add_parser("next", help="reserve the next ticket id; ticket create fills it")
+    ticket_create = ticket_cmd.add_parser(
+        "create", help="fill a reserved ticket id, or draft a new ticket"
+    )
     ticket_create.add_argument("--mint", default=None, help="mint address")
     ticket_create.add_argument(
         "--ticket", default=None, type=_ticket, help="ticket id SOL-YYYYMMDD-NNN"
@@ -200,6 +210,39 @@ def _add_events(verbs: _VerbsAction, mode_option: _Parser) -> None:
 def _add_seat_tool(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seat", required=True, help="roster seat id, e.g. bot-04-sniper")
     parser.add_argument("--tool", required=True, help="a tool named in that seat's roster")
+
+
+def _add_approve(verbs: _VerbsAction, mode_option: _Parser) -> None:
+    approve = verbs.add_parser(
+        "approve",
+        parents=[mode_option],
+        help="record a human paper approval phrase (interactive operator only)",
+        description=(
+            "Record an ApprovalRecorded row for the exact phrase "
+            "approve <ticket> <mint> <size> <slippage>. "
+            "An interactive operator must retype that phrase. "
+            "approved_by is the operator account; agents cannot set it. "
+            "Paper mode only."
+        ),
+    )
+    approve.add_argument("ticket", type=_ticket, help="ticket id SOL-YYYYMMDD-NNN")
+    approve.add_argument("mint", type=_mint, help="base58 mint address")
+    approve.add_argument(
+        "size",
+        type=_phrase_size,
+        help="size in SOL, the exact token in the approval phrase",
+    )
+    approve.add_argument(
+        "slippage",
+        type=_phrase_slippage,
+        help="max slippage in bps (0-10000), the exact token in the phrase",
+    )
+    approve.add_argument(
+        "--side",
+        choices=("buy", "sell"),
+        default="buy",
+        help="side the phrase authorises (default: buy)",
+    )
 
 
 def _add_onboarding(verbs: _VerbsAction, mode_option: _Parser) -> None:
@@ -358,4 +401,5 @@ def build_parser() -> argparse.ArgumentParser:
     _add_promotion(verbs, mode_option)
     _add_tail(verbs, mode_option)
     _add_onboarding(verbs, mode_option)
+    _add_approve(verbs, mode_option)
     return parser

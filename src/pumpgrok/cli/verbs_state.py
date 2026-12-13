@@ -60,7 +60,12 @@ from pumpgrok.ledger.active_set import read_active_param_set
 from pumpgrok.ledger.autonomy import autonomy_rows, read_autonomy
 from pumpgrok.ledger.paths import PAPER_LEDGER_PATH
 from pumpgrok.ledger.store import LedgerInconsistent, LedgerStore
-from pumpgrok.ledger.tickets import allocate_ticket
+from pumpgrok.ledger.tickets import (
+    TicketAllocationFailed,
+    allocate_ticket,
+    filled_ticket_key,
+    reserve_ticket,
+)
 from pumpgrok.promotion.demote import demote
 from pumpgrok.replay.clock import WallClock, format_ts_utc
 from pumpgrok.replay.fixtures import load_dataset
@@ -609,72 +614,107 @@ def _promotion_demote(args: argparse.Namespace, settings: Settings) -> int:
     return EXIT_OK
 
 
-def _ticket_verb(args: argparse.Namespace, settings: Settings) -> int:
-    """Allocate and list paper tickets over the canonical ledger (R29, R33)."""
-    verb = f"ticket {args.cmd}"
-    store = LedgerStore(str(PAPER_LEDGER_PATH))
+def _ticket_title(mint: str | None, status: str | None) -> str:
+    """Text after the ticket id: mint and status when the operator supplied them."""
+    return " ".join(part for part in (mint, status) if part) or "lead"
+
+
+def _ticket_next(store: LedgerStore, ts_utc: str, verb: str) -> int:
     try:
-        ensure_paper_genesis(store, settings.risk)
-        ts_utc = format_ts_utc(WallClock().now())
-        if args.cmd == "next":
+        ticket_id = reserve_ticket(
+            store,
+            ts_utc=ts_utc,
+            source="paper",
+            correlation_id="desk",
+            seat="desk",
+        )
+    except TicketAllocationFailed as exc:
+        return _tool_error(verb, exc.code, exc.message)
+    _say(sys.stdout, json.dumps({"ok": True, "ticket_id": ticket_id}))
+    return EXIT_OK
+
+
+def _append_filled_ticket(store: LedgerStore, ts_utc: str, ticket_id: str, title: str) -> None:
+    store.append(
+        ts_utc=ts_utc,
+        source="paper",
+        correlation_id="desk",
+        idempotency_key=filled_ticket_key(ticket_id),
+        type="JournalNote",
+        payload={
+            "source": "paper",
+            "seat": "desk",
+            "note_kind": "ticket",
+            "text": f"{ticket_id} {title}",
+            "refs": [ticket_id],
+        },
+    )
+
+
+def _ticket_create(store: LedgerStore, args: argparse.Namespace, ts_utc: str, verb: str) -> int:
+    """Fill ``--ticket`` when that id is free, or allocate a filled ticket."""
+    if args.ticket is not None:
+        ticket_id = args.ticket
+        if store.by_key(filled_ticket_key(ticket_id)) is not None:
+            return _tool_error(verb, "ticket_taken", f"ticket already exists: {ticket_id}")
+        try:
+            _append_filled_ticket(store, ts_utc, ticket_id, _ticket_title(args.mint, args.status))
+        except sqlite3.IntegrityError:
+            return _tool_error(verb, "ticket_taken", f"ticket already exists: {ticket_id}")
+    else:
+        try:
             ticket_id = allocate_ticket(
                 store,
                 ts_utc=ts_utc,
                 source="paper",
                 correlation_id="desk",
                 seat="desk",
-                title="lead",
+                title=_ticket_title(args.mint, args.status),
             )
-            _say(sys.stdout, json.dumps({"ok": True, "ticket_id": ticket_id}))
-            return EXIT_OK
+        except TicketAllocationFailed as exc:
+            return _tool_error(verb, exc.code, exc.message)
+    _say(sys.stdout, json.dumps({"ok": True, "ticket_id": ticket_id}))
+    return EXIT_OK
+
+
+def _ticket_list(store: LedgerStore) -> int:
+    """List ticket ids once each. A reservation and its filled row are one id."""
+    tickets: list[str] = []
+    seen: set[str] = set()
+    for note in store.read(types=["JournalNote"], limit=None):
+        payload = note.get("payload")
+        if not isinstance(payload, dict) or payload.get("note_kind") != "ticket":
+            continue
+        refs = payload.get("refs") or []
+        if not refs:
+            continue
+        ticket_id = str(refs[0])
+        if ticket_id in seen:
+            continue
+        seen.add(ticket_id)
+        tickets.append(ticket_id)
+    _say(sys.stdout, json.dumps({"ok": True, "tickets": tickets}))
+    return EXIT_OK
+
+
+def _ticket_verb(args: argparse.Namespace, settings: Settings) -> int:
+    """Reserve, fill, and list paper tickets over the canonical ledger (R29, R33).
+
+    ``next`` reserves an id. ``create --ticket`` fills that reservation, or
+    writes a new filled row when the id is free. A filled id cannot be created
+    again. ``create`` without ``--ticket`` still allocates a filled ticket.
+    """
+    verb = f"ticket {args.cmd}"
+    store = LedgerStore(str(PAPER_LEDGER_PATH))
+    try:
+        ensure_paper_genesis(store, settings.risk)
+        ts_utc = format_ts_utc(WallClock().now())
+        if args.cmd == "next":
+            return _ticket_next(store, ts_utc, verb)
         if args.cmd == "create":
-            if args.ticket is not None:
-                ticket_id = args.ticket
-                taken = {
-                    str(note.get("payload", {}).get("refs", [None])[0])
-                    for note in store.read(types=["JournalNote"], limit=None)
-                    if isinstance(note.get("payload"), dict)
-                    and note["payload"].get("note_kind") == "ticket"
-                }
-                if ticket_id in taken:
-                    return _tool_error(verb, "ticket_taken", f"ticket already exists: {ticket_id}")
-                title = " ".join(part for part in (args.mint, args.status) if part) or "lead"
-                store.append(
-                    ts_utc=ts_utc,
-                    source="paper",
-                    correlation_id="desk",
-                    idempotency_key=f"ticket:{ticket_id}",
-                    type="JournalNote",
-                    payload={
-                        "source": "paper",
-                        "seat": "desk",
-                        "note_kind": "ticket",
-                        "text": f"{ticket_id} {title}",
-                        "refs": [ticket_id],
-                    },
-                )
-            else:
-                title = " ".join(part for part in (args.mint, args.status) if part) or "lead"
-                ticket_id = allocate_ticket(
-                    store,
-                    ts_utc=ts_utc,
-                    source="paper",
-                    correlation_id="desk",
-                    seat="desk",
-                    title=title,
-                )
-            _say(sys.stdout, json.dumps({"ok": True, "ticket_id": ticket_id}))
-            return EXIT_OK
+            return _ticket_create(store, args, ts_utc, verb)
         if args.cmd == "list":
-            tickets = [
-                str(note["payload"]["refs"][0])
-                for note in store.read(types=["JournalNote"], limit=None)
-                if isinstance(note.get("payload"), dict)
-                and note["payload"].get("note_kind") == "ticket"
-                and note["payload"].get("refs")
-            ]
-            _say(sys.stdout, json.dumps({"ok": True, "tickets": tickets}))
-            return EXIT_OK
+            return _ticket_list(store)
     finally:
         store.close()
     return _not_implemented(verb)
