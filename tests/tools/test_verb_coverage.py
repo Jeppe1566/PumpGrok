@@ -2,11 +2,11 @@
 
 Registry level: the five exec tools resolve through ``build_registry`` find
 and run against the paper adapter (a verified replay, ``p_drop=0.0`` for
-deterministic fills). CLI level: paper buy/sell (simulate then place),
-state halt --clear/autonomy/resume, killswitch clear, ticket next/create/list,
-and verify run end to end with exit 0 and JSON. The remaining exit-5 list is
-pinned to the 04-09 handoff exactly, minus the replay verbs Phase 16
-implemented (REC-03).
+deterministic fills). CLI level: state halt --clear/autonomy/resume, killswitch
+clear, ticket next/create/list, and verify run end to end with exit 0 and JSON.
+Paper buy/sell fail closed when the curve cannot be read (the filled path is
+tests/cli/test_paper_curve_trade.py). The remaining exit-5 list is pinned to
+the 04-09 handoff exactly, minus the replay verbs Phase 16 implemented (REC-03).
 """
 
 from __future__ import annotations
@@ -360,8 +360,8 @@ class TestServedVerbCoverage:
     def test_paper_buy_refused_unavailable_no_fill(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The CLI cannot price a fill: the buy is refused as unavailable (exit 1) and no
-        # FillRecorded or OrderPlaced is written (formerly a runtime fill, exit 0).
+        # The blocked network fails the curve read (exit 1) and no FillRecorded or
+        # OrderPlaced is written.
         monkeypatch.chdir(tmp_path)
         store = LedgerStore(str(tmp_path / "var" / "ledger.sqlite"))
         try:
@@ -373,7 +373,7 @@ class TestServedVerbCoverage:
         assert code == 1
         payload = json.loads(out)
         assert payload["ok"] is False
-        assert payload["code"] == "unavailable"
+        assert payload["code"] == "curve_unavailable"
         assert "Traceback" not in err
         kinds = _ledger_kinds(tmp_path)
         assert "FillRecorded" not in kinds
@@ -382,8 +382,8 @@ class TestServedVerbCoverage:
     def test_paper_sell_after_buy_refused_unavailable_no_fill(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Both legs are refused as unavailable (exit 1); no FillRecorded or OrderPlaced is
-        # written (formerly a buy then a sell, both exit 0).
+        # Both legs fail the blocked curve read (exit 1); no FillRecorded or
+        # OrderPlaced is written.
         monkeypatch.chdir(tmp_path)
         for side in ("buy", "sell"):
             store = LedgerStore(str(tmp_path / "var" / "ledger.sqlite"))
@@ -395,7 +395,7 @@ class TestServedVerbCoverage:
             code, out, err = _run(flags)
             assert code == 1
             payload = json.loads(out)
-            assert payload["code"] == "unavailable"
+            assert payload["code"] == "curve_unavailable"
             assert "Traceback" not in err
         kinds = _ledger_kinds(tmp_path)
         assert "FillRecorded" not in kinds

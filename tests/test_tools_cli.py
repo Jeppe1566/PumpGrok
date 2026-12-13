@@ -119,17 +119,16 @@ class TestPaperRegistryPath:
         capsys: pytest.CaptureFixture[str],
         side: str,
     ) -> None:
-        # bot-04-sniper holds exec.simulate and exec.place, so the seat guard passes and
-        # the trade is refused as unavailable (exit 1). The approval gate is no longer
-        # reachable from the CLI; no ledger event is written.
+        # bot-04-sniper holds the exec tools, so the seat guard passes. The blocked
+        # network makes the curve read fail closed (exit 1) before any order is written.
         monkeypatch.chdir(tmp_path)
         code = main(_trade_flags("bot-04-sniper", side=side))
         assert code == 1
         captured = capsys.readouterr()
         payload = json.loads(captured.out)
         assert payload["ok"] is False
-        assert payload["code"] == "unavailable"
-        assert "verified curve price source" in payload["message"]
+        assert payload["code"] == "curve_unavailable"
+        assert "curve read failed" in payload["message"]
         assert _ledger_kinds(tmp_path) == []
 
     def test_paper_rejections_write_no_order_placed(
@@ -151,7 +150,7 @@ class TestPaperRegistryPath:
 
 
 class TestPaperFillPath:
-    """Task 3: sniper buy/sell refused as unavailable; the CLI cannot fill (exit 1)."""
+    """Task 3: sniper buy/sell fail closed when the curve cannot be read (exit 1)."""
 
     def _fill_flags(self, tmp_path: Path, *, side: str, size_sol: str) -> list[str]:
         mint = _TRADE_MINT
@@ -203,15 +202,15 @@ class TestPaperFillPath:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        # Same buy-then-sell flow as the former fill test: both legs are refused as
-        # unavailable (exit 1) and no FillRecorded or OrderPlaced is written.
+        # Same buy-then-sell flags as the former fill test. The blocked network fails
+        # the curve read (exit 1) and no FillRecorded or OrderPlaced is written.
         monkeypatch.chdir(tmp_path)
         for side, size_sol in (("buy", "0.2"), ("sell", "0.1")):
             flags = self._fill_flags(tmp_path, side=side, size_sol=size_sol)
             assert main(flags) == 1
             payload = json.loads(capsys.readouterr().out)
             assert payload["ok"] is False
-            assert payload["code"] == "unavailable"
+            assert payload["code"] == "curve_unavailable"
         kinds = _ledger_kinds(tmp_path)
         assert "FillRecorded" not in kinds
         assert "OrderPlaced" not in kinds

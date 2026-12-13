@@ -18,9 +18,10 @@ from pumpgrok.cli.errors import UsageError, _not_implemented, _say, _tool_error
 from pumpgrok.config.settings import Settings, load_settings
 from pumpgrok.contracts.projection import short_to_seat
 from pumpgrok.core.errors import PumpgrokError
-from pumpgrok.core.ids import CorrelationId, IdFactory, bind_correlation
+from pumpgrok.core.ids import Clock, CorrelationId, IdFactory, bind_correlation
 from pumpgrok.core.side_effect import SideEffect
 from pumpgrok.core.tool import Tool
+from pumpgrok.datafeed.price import LivePriceSource
 from pumpgrok.ledger.paths import PAPER_LEDGER_PATH
 from pumpgrok.replay.clock import WallClock
 from pumpgrok.replay.rng import make_rng
@@ -58,6 +59,10 @@ async def _with_tools(
     settings: Settings,
     capabilities: Sequence[str],
     use: Callable[[list[Tool]], Awaitable[int]],
+    *,
+    live_source: LivePriceSource | None = None,
+    clock: Clock | None = None,
+    on_adapter: Callable[[object], None] | None = None,
 ) -> int:
     """Build the operator registry, resolve ``seat``, find every capability (I1).
 
@@ -73,6 +78,9 @@ async def _with_tools(
         settings=settings,
         ledger_path=PAPER_LEDGER_PATH,
         seed=settings.replay.seed,
+        clock=clock,
+        live_source=live_source,
+        on_adapter=on_adapter,
     )
     try:
         try:
@@ -104,9 +112,24 @@ def _run_wired(
     settings: Settings,
     capabilities: Sequence[str],
     use: Callable[[list[Tool]], Awaitable[int]],
+    *,
+    live_source: LivePriceSource | None = None,
+    clock: Clock | None = None,
+    on_adapter: Callable[[object], None] | None = None,
 ) -> int:
     """Run one wired verb: registry build, find (I1), then the verb tail."""
-    return asyncio.run(_with_tools(verb, seat, settings, capabilities, use))
+    return asyncio.run(
+        _with_tools(
+            verb,
+            seat,
+            settings,
+            capabilities,
+            use,
+            live_source=live_source,
+            clock=clock,
+            on_adapter=on_adapter,
+        )
+    )
 
 
 def _unflattened_lines(dumped: dict[str, Any]) -> list[str]:
