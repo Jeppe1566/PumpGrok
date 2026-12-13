@@ -28,6 +28,11 @@
       "cmd": "uv run pytest -q -m 'not slow' --cov=pumpgrok --cov-report=term:skip-covered",
       "exit_code": 0,
       "note": "4768 passed, 2 skipped. The coverage report printed 89.74 percent against fail_under 89.9. pytest exited 0."
+    },
+    {
+      "cmd": "python3 ci/gates/run_all.py --bot bot-02-risk --base origin/main --receipt .receipts/bot-02-risk/v4-p-human-approval.json --strict",
+      "exit_code": 0,
+      "note": "G-1 through G-8 PASS. G-3 scanned 11 files, no secrets detected. G-1: 11 files within owned paths."
     }
   ],
   "claims": [
@@ -54,6 +59,10 @@
     {
       "claim": "The fast suite (pytest -m 'not slow') exited 0: 4768 passed, 2 skipped.",
       "evidence_command_index": 4
+    },
+    {
+      "claim": "G-1 reports the 11 changed paths are owned by bot-02-risk. G-3 reports no secrets in the committed diff.",
+      "evidence_command_index": 5
     }
   ],
   "unverified": [
