@@ -24,6 +24,16 @@
       "cmd": "uv run pytest -q -m 'not slow' --cov=pumpgrok --cov-report=term:skip-covered --cov-fail-under=89.9",
       "exit_code": 0,
       "note": "coverage 89.93%, above the 89.9 floor; slow tests were not selected"
+    },
+    {
+      "cmd": "python3 ci/gates/check_ownership.py --bot bot-02-risk --base origin/main",
+      "exit_code": 0,
+      "note": "G-1 PASS, 17 files within owned paths"
+    },
+    {
+      "cmd": "python3 ci/gates/check_secrets.py --base origin/main",
+      "exit_code": 0,
+      "note": "G-3 PASS, 17 files scanned, no secrets detected"
     }
   ],
   "claims": [
@@ -46,13 +56,20 @@
     {
       "claim": "The non-slow pytest suite with coverage exits 0 and reaches the 89.9 percent floor (89.93 percent).",
       "evidence_command_index": 4
+    },
+    {
+      "claim": "The 17 changed paths are owned by bot-02-risk.",
+      "evidence_command_index": 5
+    },
+    {
+      "claim": "Committed blobs versus origin/main contain no secret-shaped material.",
+      "evidence_command_index": 6
     }
   ],
   "unverified": [
     "No live RPC call was made. PUMPGROK_RPC__API_KEY was not sent to a real endpoint.",
     "make audit (pip-audit) was not run.",
     "The slow soak suite was not run.",
-    "A confirmation that waits out the 20 second place timeout was not executed. The unknown path was tested by raising TimeoutError from the adapter.",
-    "python3 ci/gates/check_ownership.py and check_secrets.py were not run against the committed tree in this receipt; they read git HEAD."
+    "A confirmation that waits out the 20 second place timeout was not executed. The unknown path was tested by raising TimeoutError from the adapter."
   ]
 }
