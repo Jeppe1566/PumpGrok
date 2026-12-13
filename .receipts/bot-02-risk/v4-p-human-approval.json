@@ -1,0 +1,66 @@
+{
+  "task_id": "human-approval",
+  "bot": "bot-02-risk",
+  "branch": "bot-02-risk/human-approval-ticket",
+  "approved_by": "human:Jeppe (owner request 2026-12-13: human approval command and ticket next/create; draft PR is the review)",
+  "commands": [
+    {
+      "cmd": "make lint",
+      "exit_code": 0,
+      "note": "ruff check and ruff format --check, including services/desk-signer/src"
+    },
+    {
+      "cmd": "uv run mypy src/",
+      "exit_code": 0,
+      "note": "mypy --strict, 354 source files"
+    },
+    {
+      "cmd": "./scripts/check.sh",
+      "exit_code": 0,
+      "note": "35 skills, 10 agents, 631 markdown files"
+    },
+    {
+      "cmd": "uv run pytest -q tests/cli/test_human_approval.py tests/ledger/test_ticket_reserve.py tests/tools/test_verb_coverage.py::TestServedVerbCoverage::test_state_autonomy_resume_ticket_killswitch_paths tests/test_tools_cli.py::TestOperatorVerbs::test_ticket_next_allocates_sequenced_id tests/test_tools_cli.py::TestOperatorVerbs::test_ticket_create_and_list_round_trip",
+      "exit_code": 0,
+      "note": "36 passed"
+    },
+    {
+      "cmd": "uv run pytest -q -m 'not slow' --cov=pumpgrok --cov-report=term:skip-covered",
+      "exit_code": 0,
+      "note": "4768 passed, 2 skipped. The coverage report printed 89.74 percent against fail_under 89.9. pytest exited 0."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check and ruff format --check exited 0.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "mypy --strict on src/ exited 0.",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "scripts/check.sh exited 0.",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "pumpgrok approve records ApprovalRecorded and prints an apr- id only after an interactive operator retypes approve <ticket> <mint> <size> <slippage>. A pipe, a --by flag, a seat-shaped identity, a missing ticket, a ticket that is not PENDING_HUMAN, and a mint that differs from the ticket write no approval. A later size stores a second apr- id and leaves the first row's size unchanged. --mode live writes no approval and no live confirmation file.",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "ticket next reserves SOL-YYYYMMDD-NNN. ticket create --mint --ticket <that id> --status PENDING_HUMAN fills it. A second create of that id returns ticket_taken. ticket list shows the id once. create without --ticket does not reuse the reserved id.",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "The fast suite (pytest -m 'not slow') exited 0: 4768 passed, 2 skipped.",
+      "evidence_command_index": 4
+    }
+  ],
+  "unverified": [
+    "make audit was not run.",
+    "The slow soak suite (pytest -m slow) was not run.",
+    "paper buy and paper sell were not modified, and no paper order was sent.",
+    "No live RPC call was made. PUMPGROK_LIVE_ENABLE was not set by these commands.",
+    "The coverage report printed 89.74 percent, under fail_under 89.9 in pyproject.toml. pytest exited 0. This receipt does not claim the coverage floor."
+  ]
+}

@@ -7,6 +7,7 @@ import logging
 import sys
 from collections.abc import Callable, Sequence
 
+from pumpgrok.cli.approve import approve_verb
 from pumpgrok.cli.backtest import _backtest_verb, _replay_verb
 from pumpgrok.cli.codes import (
     _FIND_ONLY_ROUTES,
@@ -97,6 +98,7 @@ _VERB_HANDLERS: dict[str, Callable[[argparse.Namespace, Settings], int]] = {
     "state": _state,
     "killswitch": _killswitch,
     "ticket": _ticket_verb,
+    "approve": approve_verb,
     "live": _live_verb,
     "verify": _verify_verb,
     "report": _report_verb,
