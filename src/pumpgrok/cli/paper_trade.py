@@ -44,6 +44,7 @@ from pumpgrok.ledger.paths import PAPER_LEDGER_PATH
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.replay.clock import WallClock
 from pumpgrok.replay.rng import make_rng
+from pumpgrok.risk.engine.constants import BUY_SEAT, SELL_SEAT
 
 log = logging.getLogger("pumpgrok.cli")
 
@@ -165,12 +166,28 @@ async def _ready(order: _Order) -> int | None:
     """Refuse before any tool call. None means the curve and the approval bind."""
     if order.adapter is None:
         return _tool_error(order.verb, "curve_unavailable", _CURVE_FAILED)
+    side = _refuse_wrong_side(order)
+    if side is not None:
+        return side
     reading = await _load_curve(order)
     if isinstance(reading, int):
         return reading
-    if reading.complete:
-        return _tool_error(order.verb, "curve_complete", _COMPLETE)
     return _approval_refusal(order)
+
+
+def _refuse_wrong_side(order: _Order) -> int | None:
+    """Refuse a buy from anyone but sniper, and a sell from anyone but exit.
+
+    This is the same seat rule the risk engine enforces at place time. It runs
+    before the curve read so a wrong-seat attempt does not open an RPC call.
+    Observe-only and latched seats still meet that rule at place.
+    """
+    seat = str(order.args.seat)
+    if order.args.cmd == "buy" and seat != BUY_SEAT:
+        return _tool_error(order.verb, "seat_may_trade", f"buys only from {BUY_SEAT}")
+    if order.args.cmd != "buy" and seat != SELL_SEAT:
+        return _tool_error(order.verb, "seat_may_trade", f"sells only from {SELL_SEAT}")
+    return None
 
 
 async def _load_curve(order: _Order) -> VerifiedCurve | int:
@@ -185,6 +202,8 @@ async def _load_curve(order: _Order) -> VerifiedCurve | int:
         )
     except CurveReadError as exc:
         return _tool_error(order.verb, exc.code, exc.message)
+    if reading.complete:
+        return _tool_error(order.verb, "curve_complete", _COMPLETE)
     try:
         admit_verified_curve(order.prices, order.health, reading, order.clock)
         snapshot = await order.prices.curve(order.args.mint)

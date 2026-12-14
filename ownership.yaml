@@ -295,6 +295,10 @@ ownership:
     owner: bot-05-rug # R35: top_holders is a RUG grant (transfers stay WHALE)
   - pattern: "src/pumpgrok/tools/onchain/transfers.py"
     owner: bot-03-whale
+  # Last match wins. The paper curve reader prices from this prefix, so the
+  # decoder ships with that reader. The rest of tools/onchain stays with RUG.
+  - pattern: "src/pumpgrok/tools/onchain/curve_layout.py"
+    owner: bot-02-risk
   - pattern: "src/pumpgrok/tools/safety/**"
     owner: bot-05-rug
   - pattern: "src/pumpgrok/tools/exec/**"

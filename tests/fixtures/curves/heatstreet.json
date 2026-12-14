@@ -1,0 +1,16 @@
+{
+  "name": "HEATSTREET",
+  "mint": "GVi4bKLEopSxXVVLhoWeYm9TkEH1yoBf42LXuPs4pump",
+  "curve": "3h1psm9d6814X1NkZ6AzHekn2KiHota6vFRNH4WVU2xV",
+  "slot": 481406070,
+  "commitment": "confirmed",
+  "lamports": 1941840,
+  "owner": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+  "executable": false,
+  "data_len": 151,
+  "data_base64": "F7f4N2DYrGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAxqR+jQMAAbMxuFasUfkbK2SarI/XNeUaaGOMuMg0t5Mdpeuo8gjCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "rpc": "https://api.mainnet-beta.solana.com",
+  "method": "getAccountInfo",
+  "captured_utc": "2026-12-14T12:20:00Z",
+  "program": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+}

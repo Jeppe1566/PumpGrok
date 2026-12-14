@@ -1,10 +1,23 @@
 """Bonding-curve account decode over Solana RPC (STRUCT-002, B9, T-03-02-01).
 
-Token-first layout: an 8-byte discriminator, five token-first little-endian u64 counters, and a
-one-byte completion flag (0/1). The 49-byte token-first layout was approved by human review
+Shared prefix: an 8-byte discriminator, five token-first little-endian u64
+counters (virtual token, virtual quote, real token, real quote, supply) and a
+one-byte completion flag. That 49-byte prefix was approved by human review
 (LAYOUT_REVIEWED_BY).
-The 166-byte extended layout has no reviewed source and is refused (fail closed).
-Shared by ``market.price`` and ``onchain.lp_status``.
+
+Live pump.fun accounts share the prefix and are longer. Open curves are 206
+bytes and completed curves are 151 bytes (pump-fun/pump-public-docs
+``idl/pump.ts`` BondingCurve, confirmed with mainnet ``getAccountInfo``).
+The trailer is not interpreted. The 166-byte layout has no reviewed source
+and is refused. Any other size is refused.
+
+On a 206-byte account the IDL quote mint sits at byte 83. Native SOL is the
+all-zero pubkey. A non-SOL quote keeps its prefix fields and is marked
+``native_sol_quote=False`` so SOL price math will not treat those units as
+lamports. The reader's check that account lamports cover real quote reserves
+stays: for SOL curves, lamports equal real quote plus creator fee, protocol
+fee and rent, so the check passes; for a non-SOL quote the units are not in
+this account and the check refuses.
 
 RPC only: this module performs no HTTP reads outside the injected RPC
 client and references no quote endpoint (R44, R46, R47).
@@ -18,8 +31,9 @@ from decimal import Decimal
 from enum import Enum
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from pumpgrok.core.errors import DataStale
 from pumpgrok.core.units import lamports_to_sol, sol_to_lamports
 from pumpgrok.tools._common import UNITS_PER_TOKEN
 
@@ -39,12 +53,22 @@ _REAL_DISCRIMINATOR = bytes.fromhex("17b7f83760d8ac60")
 _BONDING_CURVE_DISCRIMINATOR = _REAL_DISCRIMINATOR
 _EXTENDED_CURVE_ACCOUNT_SIZE = CURVE_ACCOUNT_SIZE_166
 
-#: Bonding-curve layout verification state (R65). VERIFIED for the 49-byte
-#: token-first account only, set by the human reviewer named in
-#: ``LAYOUT_REVIEWED_BY``. The 166-byte extended layout stays ASSUMED and is
-#: refused by :func:`decode_curve_account`. Price admission does not read this
-#: status; it is gated by the provenance gates (:func:`rpc_curve_price_allowed`
-#: and :func:`paper_entry_price_allowed`).
+#: Live sizes that carry the verified 49-byte prefix. Trailers are not decoded.
+CURVE_ACCOUNT_SIZE_206: Final[int] = 206
+CURVE_ACCOUNT_SIZE_151: Final[int] = 151
+#: Quote mint on the 206-byte IDL account (discriminator included). Native SOL
+#: is the default pubkey, 32 zero bytes. Not consulted for 49- or 151-byte
+#: accounts: the 49-byte layout has no mint, and the captured 151-byte trailer
+#: is zeros.
+_QUOTE_MINT_OFFSET: Final[int] = 83
+_NATIVE_SOL_QUOTE: Final[bytes] = bytes(32)
+
+#: Bonding-curve layout verification state (R65). VERIFIED for the token-first
+#: prefix, set by the human reviewer named in ``LAYOUT_REVIEWED_BY``. The
+#: 166-byte extended layout stays ASSUMED and is refused by
+#: :func:`decode_curve_account`. Price admission does not read this status; it
+#: is gated by the provenance gates (:func:`rpc_curve_price_allowed` and
+#: :func:`paper_entry_price_allowed`).
 LAYOUT_STATUS: Final[str] = "VERIFIED"
 LAYOUT_REVIEWED_BY: Final[str] = "human:Ove"
 
@@ -68,35 +92,24 @@ class CurveState(BaseModel):
     real_token_reserves_units: int
     total_supply_units: int
     complete: bool
+    # Excluded from model_dump so probe records keep the reviewed prefix shape.
+    native_sol_quote: bool = Field(default=True, exclude=True)
 
 
 def decode_curve_account(data: bytes) -> CurveState:
-    """Decode raw account bytes with the VERIFIED 49-byte token-first layout.
+    """Decode the verified token-first prefix of a 49, 151, or 206 byte account.
 
-    Raises :class:`CurveDecodeError` for the 166-byte extended layout (ASSUMED,
-    refused fail closed), an unsupported size, a discriminator, or a completion
-    flag; callers map it to ``DataStale``.
+    Raises :class:`CurveDecodeError` for the 166-byte layout (ASSUMED, refused),
+    any other size, a bad discriminator, or a completion flag that is not 0 or
+    1. An open curve with a zero virtual reserve or supply is refused because
+    its price is undefined. A completed curve may have those counters zeroed.
+    Callers map :class:`CurveDecodeError` to ``DataStale``.
     """
-    if len(data) == _EXTENDED_CURVE_ACCOUNT_SIZE:
-        raise CurveDecodeError(
-            f"{_EXTENDED_CURVE_ACCOUNT_SIZE}-byte extended curve layout is ASSUMED; refused"
-        )
-    if len(data) != CURVE_ACCOUNT_SIZE:
-        raise CurveDecodeError(f"unsupported curve account size {len(data)}")
+    _require_known_size(data)
     discriminator, vtok, vsol, rtok, rsol, supply, complete = _CURVE_STRUCT.unpack_from(data)
-    if discriminator != _BONDING_CURVE_DISCRIMINATOR:
-        raise CurveDecodeError("invalid bonding curve discriminator")
-    if complete not in (0, 1):
-        raise CurveDecodeError(f"curve completion flag not boolean: {complete!r}")
-    for name, value in (
-        ("virtual_sol", vsol),
-        ("virtual_token", vtok),
-        ("real_sol", rsol),
-        ("real_token", rtok),
-        ("supply", supply),
-    ):
-        if value == 0 and name in ("virtual_sol", "virtual_token", "supply"):
-            raise CurveDecodeError(f"curve reserve {name} is zero; price undefined")
+    _require_prefix(discriminator, complete)
+    if complete == 0:
+        _require_open_reserves(vsol, vtok, supply)
     return CurveState(
         virtual_sol_reserves_lamports=vsol,
         virtual_token_reserves_units=vtok,
@@ -104,7 +117,42 @@ def decode_curve_account(data: bytes) -> CurveState:
         real_token_reserves_units=rtok,
         total_supply_units=supply,
         complete=bool(complete),
+        native_sol_quote=_native_sol_quote(data),
     )
+
+
+def _require_known_size(data: bytes) -> None:
+    """Accept the verified prefix length and the two live account sizes."""
+    size = len(data)
+    if size == _EXTENDED_CURVE_ACCOUNT_SIZE:
+        raise CurveDecodeError(
+            f"{_EXTENDED_CURVE_ACCOUNT_SIZE}-byte extended curve layout is ASSUMED; refused"
+        )
+    if size not in (CURVE_ACCOUNT_SIZE, CURVE_ACCOUNT_SIZE_151, CURVE_ACCOUNT_SIZE_206):
+        raise CurveDecodeError(f"unsupported curve account size {size}")
+
+
+def _require_prefix(discriminator: bytes, complete: int) -> None:
+    """The discriminator and the completion flag are part of the verified prefix."""
+    if discriminator != _BONDING_CURVE_DISCRIMINATOR:
+        raise CurveDecodeError("invalid bonding curve discriminator")
+    if complete not in (0, 1):
+        raise CurveDecodeError(f"curve completion flag not boolean: {complete!r}")
+
+
+def _require_open_reserves(vsol: int, vtok: int, supply: int) -> None:
+    """An open curve with a zero virtual reserve or supply has no price."""
+    for name, value in (("virtual_sol", vsol), ("virtual_token", vtok), ("supply", supply)):
+        if value == 0:
+            raise CurveDecodeError(f"curve reserve {name} is zero; price undefined")
+
+
+def _native_sol_quote(data: bytes) -> bool:
+    """True unless a 206-byte account names a non-default quote mint."""
+    if len(data) != CURVE_ACCOUNT_SIZE_206:
+        return True
+    end = _QUOTE_MINT_OFFSET + len(_NATIVE_SOL_QUOTE)
+    return data[_QUOTE_MINT_OFFSET:end] == _NATIVE_SOL_QUOTE
 
 
 def decode_curve_account_base64(data: object) -> CurveState:
@@ -165,8 +213,10 @@ def curve_price_sol_per_token(state: CurveState) -> Decimal:
 
     The ported float expression ``(vsol / 1e9) / (vtok / 1e6)`` is evaluated
     here in :class:`Decimal` at the wrapper boundary; the vendor module keeps
-    its float form untouched (characterization pins).
+    its float form untouched (characterization pins). A non-SOL quote and a
+    zero virtual-token reserve have no SOL price.
     """
+    _require_sol_price(state)
     return lamports_to_sol(
         Decimal(state.virtual_sol_reserves_lamports)
         / Decimal(state.virtual_token_reserves_units)
@@ -182,9 +232,18 @@ def curve_progress(state: CurveState) -> Decimal:
 
 def curve_market_cap_lamports(state: CurveState) -> int:
     """Market cap in lamports: virtual SOL scaled by supply over virtual tokens."""
+    _require_sol_price(state)
     return (
         state.virtual_sol_reserves_lamports * state.total_supply_units
     ) // state.virtual_token_reserves_units
+
+
+def _require_sol_price(state: CurveState) -> None:
+    """Refuse a SOL price when the quote is not native SOL or the token side is zero."""
+    if not state.native_sol_quote:
+        raise DataStale("curve quote is not native SOL; price undefined")
+    if state.virtual_token_reserves_units == 0:
+        raise DataStale("curve reserve virtual_token is zero; price undefined")
 
 
 class CurveProvenance(Enum):

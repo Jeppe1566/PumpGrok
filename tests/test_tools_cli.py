@@ -119,16 +119,19 @@ class TestPaperRegistryPath:
         capsys: pytest.CaptureFixture[str],
         side: str,
     ) -> None:
-        # bot-04-sniper holds the exec tools, so the seat guard passes. The blocked
-        # network makes the curve read fail closed (exit 1) before any order is written.
+        # A buy from sniper reaches the curve read; the blocked network refuses
+        # it. A sell from sniper is the wrong seat and refuses before any RPC.
         monkeypatch.chdir(tmp_path)
         code = main(_trade_flags("bot-04-sniper", side=side))
         assert code == 1
         captured = capsys.readouterr()
         payload = json.loads(captured.out)
         assert payload["ok"] is False
-        assert payload["code"] == "curve_unavailable"
-        assert "curve read failed" in payload["message"]
+        if side == "sell":
+            assert payload["code"] == "seat_may_trade"
+        else:
+            assert payload["code"] == "curve_unavailable"
+            assert "curve read failed" in payload["message"]
         assert _ledger_kinds(tmp_path) == []
 
     def test_paper_rejections_write_no_order_placed(

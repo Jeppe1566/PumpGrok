@@ -1,0 +1,16 @@
+{
+  "name": "STAMP",
+  "mint": "6T5vWx7WCWqbRb2MqtzXJ812JSeQyTKbFwpRRKHhpump",
+  "curve": "AgApj6rukJJhQZzd6QGPByZzZZgWRBT18q3CwTnmQEy4",
+  "slot": 481406070,
+  "commitment": "confirmed",
+  "lamports": 1696720,
+  "owner": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+  "executable": false,
+  "data_len": 206,
+  "data_base64": "F7f4N2DYrGCQ1HIvLhsCAPBKnDIAAAAAkDxg45wcAQDj9KUWAAAAAACAxqR+jQMAAP6SjOywHF1/D6elcQf7rRLgluiyKJ1WPk931UXdeBHBAACHadOvWYPfRGxOvyWEAK/aEl1xwT8SxhR8+8oxPJ7yEx4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1W9hsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  "rpc": "https://api.mainnet-beta.solana.com",
+  "method": "getAccountInfo",
+  "captured_utc": "2026-12-14T12:20:00Z",
+  "program": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+}
