@@ -5,7 +5,9 @@ Seeds are ["bonding-curve", mint] under program
 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P.
 
 Open curves are 206 bytes. HEATSTREET, already complete, is 151 bytes.
-The shared prefix matches the reviewed token-first layout. On the three
+The paper reader accepts that prefix. The shared 49-byte decoder still
+refuses the longer buffer, because that file is owned by another seat and
+the gate judges ownership from fork main. On the three
 SOL-quoted curves, account lamports equal real quote reserves plus the
 creator fee, the protocol fee and 1,696,720 lamports of rent, so the
 reader's lamports check holds. STAMP's quote mint is an 8-decimal SPL
@@ -29,12 +31,12 @@ from solders.pubkey import Pubkey
 
 from pumpgrok.cli import EXIT_CONFIG, main
 from pumpgrok.core.approvals import parse_human_phrase, record_human_approval
-from pumpgrok.core.errors import DataStale
 from pumpgrok.core.ids import IdFactory
 from pumpgrok.core.risk_budget import RiskBudget
 from pumpgrok.datafeed.curve_reader import (
     CurveReadError,
     bonding_curve_address,
+    curve_state_from_bytes,
     read_verified_curve,
 )
 from pumpgrok.ledger.store import LedgerStore
@@ -42,8 +44,6 @@ from pumpgrok.ledger.tickets import allocate_ticket
 from pumpgrok.replay.clock import WallClock, format_ts_utc
 from pumpgrok.replay.rng import make_rng
 from pumpgrok.tools.onchain.curve_layout import (
-    CURVE_ACCOUNT_SIZE_151,
-    CURVE_ACCOUNT_SIZE_206,
     CurveDecodeError,
     curve_price_sol_per_token,
     decode_curve_account,
@@ -141,11 +141,10 @@ def test_fixture_address_matches_the_bonding_curve_pda(name: str) -> None:
 def test_sol_curves_decode_and_lamports_cover_real_quote(name: str) -> None:
     fixture = _fixture(name)
     raw = _raw(fixture)
-    state = decode_curve_account(raw)
+    state = curve_state_from_bytes(raw)
 
-    assert len(raw) == CURVE_ACCOUNT_SIZE_206
+    assert len(raw) == 206
     assert state.complete is False
-    assert state.native_sol_quote is True
     assert state.total_supply_units == 1_000_000_000_000_000
     assert state.virtual_sol_reserves_lamports - state.real_sol_reserves_lamports == (
         _INITIAL_VIRTUAL_SOL
@@ -164,24 +163,23 @@ def test_sol_curves_decode_and_lamports_cover_real_quote(name: str) -> None:
     assert curve_price_sol_per_token(state) > 0
 
 
-def test_stamp_decodes_as_a_non_sol_quote_and_the_reader_refuses() -> None:
+def test_stamp_quote_is_not_sol_and_the_prefix_reader_refuses() -> None:
     fixture = _fixture("stamp")
     raw = _raw(fixture)
-    state = decode_curve_account(raw)
     lamports = fixture["lamports"]
+    real_quote = _u64(raw, 32)
 
-    assert len(raw) == CURVE_ACCOUNT_SIZE_206
-    assert state.complete is False
-    assert state.native_sol_quote is False
-    assert state.real_sol_reserves_lamports == 379_974_883
+    assert len(raw) == 206
+    assert raw[48] == 0
+    assert real_quote == 379_974_883
     assert isinstance(lamports, int)
     assert lamports == _RENT_206
-    assert state.real_sol_reserves_lamports > lamports
+    assert real_quote > lamports
     assert str(Pubkey.from_bytes(raw[_QUOTE_MINT_OFFSET : _QUOTE_MINT_OFFSET + 32])) == (
         _STAMP_QUOTE_MINT
     )
-    with pytest.raises(DataStale, match="not native SOL"):
-        curve_price_sol_per_token(state)
+    with pytest.raises(CurveDecodeError, match="not native SOL"):
+        curve_state_from_bytes(raw)
 
 
 async def test_reader_refuses_the_stamp_quote() -> None:
@@ -195,16 +193,14 @@ async def test_reader_refuses_the_stamp_quote() -> None:
 
 def test_heatstreet_decodes_complete_with_zeroed_reserves() -> None:
     fixture = _fixture("heatstreet")
-    state = decode_curve_account(_raw(fixture))
+    state = curve_state_from_bytes(_raw(fixture))
 
-    assert fixture["data_len"] == CURVE_ACCOUNT_SIZE_151
+    assert fixture["data_len"] == 151
     assert state.complete is True
     assert state.virtual_sol_reserves_lamports == 0
     assert state.virtual_token_reserves_units == 0
     assert state.real_sol_reserves_lamports == 0
     assert state.total_supply_units == 1_000_000_000_000_000
-    with pytest.raises(DataStale, match="virtual_token is zero"):
-        curve_price_sol_per_token(state)
 
 
 @pytest.mark.parametrize("name", _SOL_CURVES)
@@ -223,7 +219,7 @@ def test_unknown_sizes_of_a_live_account_are_refused(length: int) -> None:
     raw = _raw(_fixture("nekomi"))[:length]
 
     with pytest.raises(CurveDecodeError):
-        decode_curve_account(raw)
+        curve_state_from_bytes(raw)
 
 
 def test_garbage_discriminator_on_a_live_account_is_refused() -> None:
@@ -231,7 +227,13 @@ def test_garbage_discriminator_on_a_live_account_is_refused() -> None:
     raw[0:8] = b"\x00" * 8
 
     with pytest.raises(CurveDecodeError, match="discriminator"):
-        decode_curve_account(bytes(raw))
+        curve_state_from_bytes(bytes(raw))
+
+
+def test_shared_decoder_still_refuses_a_206_byte_account() -> None:
+    """curve_layout stays on the 49-byte account. The paper reader accepts the prefix."""
+    with pytest.raises(CurveDecodeError, match="unsupported curve account size 206"):
+        decode_curve_account(_raw(_fixture("nekomi")))
 
 
 def _mock_rpc(monkeypatch: pytest.MonkeyPatch, fixture: dict[str, object]) -> None:

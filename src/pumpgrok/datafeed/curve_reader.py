@@ -4,20 +4,24 @@ One ``getAccountInfo`` on the mint's bonding-curve address, over the configured
 RPC client. The API key stays in the ``x-api-key`` header the client already
 sends; this module never logs it, the endpoint, or the account bytes.
 
-The account is admitted only when it is owned by the pump program, decodes
-under the verified token-first prefix (49, 151, or 206 bytes), carries a
-boolean completion flag, sits inside sanity bounds, and its lamport balance
-covers the real quote reserves it claims. On a SOL-quoted curve those
-lamports are the quote plus fees plus rent. A non-SOL quote keeps its units
-in another account, so this check refuses it instead of pricing them as SOL.
-Anything else fails closed. A successful read is not a send: the caller still
-has to quote, simulate and place one paper order.
+The account is admitted only when it is owned by the pump program, its
+verified token-first prefix decodes, it carries a boolean completion flag,
+it sits inside sanity bounds, and its lamport balance covers the real quote
+reserves it claims. Live accounts are 206 bytes while open and 151 bytes
+once complete; both share the 49-byte prefix the shared decoder accepts.
+On a SOL-quoted curve the lamports are the quote plus fees plus rent. A
+206-byte account whose quote mint is not the default pubkey is not SOL, so
+this read refuses it instead of pricing those units as lamports. Anything
+else fails closed. A successful read is not a send: the caller still has to
+quote, simulate and place one paper order.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import random
+import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -32,12 +36,23 @@ from pumpgrok.events.sources import SourceSupervisor
 from pumpgrok.replay.clock import Clock, format_ts_utc
 from pumpgrok.tools.onchain.curve_layout import (
     CurveDecodeError,
-    decode_curve_account_base64,
+    CurveState,
+    decode_curve_account,
 )
 from pumpgrok.tools.onchain.rpc import RpcClient
 
 # The pump.fun program. Kept here so the CLI curve read does not import the logs feed.
 PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+
+# Same discriminator the shared decoder checks. Live accounts keep it and add a trailer.
+_CURVE_DISCRIMINATOR = bytes.fromhex("17b7f83760d8ac60")
+_CURVE_PREFIX = struct.Struct("<8sQQQQQB")
+_SIZE_151 = 151
+_SIZE_206 = 206
+# Quote mint on the published 206-byte BondingCurve (discriminator included).
+# Native SOL is the default pubkey. The 151-byte trailer on a completed curve is not read.
+_QUOTE_MINT_OFFSET = 83
+_NATIVE_SOL_QUOTE = bytes(32)
 
 _READ_FAILED = "curve read failed; no paper order was sent"
 _MISSING = "curve account is missing; no paper order was sent"
@@ -168,6 +183,64 @@ def admit_verified_curve(
     )
 
 
+def curve_state_from_account(data: object) -> CurveState:
+    """Decode the base64 ``data`` field of one getAccountInfo value."""
+    return curve_state_from_bytes(_curve_bytes(data))
+
+
+def curve_state_from_bytes(raw: bytes) -> CurveState:
+    """Decode one curve account for a paper read.
+
+    49-byte accounts use the shared decoder. 151-byte and 206-byte accounts
+    carry that same prefix; the trailer is not interpreted. A 206-byte quote
+    mint other than the default pubkey is refused. Every other size is
+    refused by the shared decoder.
+    """
+    state = _prefix_state(raw)
+    if _quote_is_native_sol(raw):
+        return state
+    raise CurveDecodeError("curve quote mint is not native SOL")
+
+
+def _curve_bytes(data: object) -> bytes:
+    """Accept only the base64 pair form of a getAccountInfo data field."""
+    if not isinstance(data, list) or len(data) != 2 or data[1] != "base64":
+        raise CurveDecodeError("curve account is not base64-encoded bytes")
+    try:
+        return base64.b64decode(data[0], validate=True)
+    except (ValueError, TypeError) as exc:
+        raise CurveDecodeError("curve account base64 is malformed") from exc
+
+
+def _prefix_state(raw: bytes) -> CurveState:
+    """The verified prefix, including a completed curve whose reserves were zeroed."""
+    if len(raw) not in (_SIZE_151, _SIZE_206):
+        return decode_curve_account(raw)
+    disc, vtok, vsol, rtok, rsol, supply, flag = _CURVE_PREFIX.unpack_from(raw)
+    if disc != _CURVE_DISCRIMINATOR:
+        raise CurveDecodeError("invalid bonding curve discriminator")
+    if flag not in (0, 1):
+        raise CurveDecodeError(f"curve completion flag not boolean: {flag!r}")
+    if flag == 0:
+        return decode_curve_account(raw[: _CURVE_PREFIX.size])
+    return CurveState(
+        virtual_sol_reserves_lamports=vsol,
+        virtual_token_reserves_units=vtok,
+        real_sol_reserves_lamports=rsol,
+        real_token_reserves_units=rtok,
+        total_supply_units=supply,
+        complete=True,
+    )
+
+
+def _quote_is_native_sol(raw: bytes) -> bool:
+    """151-byte and 49-byte accounts have no quote mint. 206-byte SOL is 32 zero bytes."""
+    if len(raw) != _SIZE_206:
+        return True
+    end = _QUOTE_MINT_OFFSET + len(_NATIVE_SOL_QUOTE)
+    return raw[_QUOTE_MINT_OFFSET:end] == _NATIVE_SOL_QUOTE
+
+
 def _verify_result(result: object, *, mint: str, address: str) -> VerifiedCurve:
     if not isinstance(result, dict):
         raise CurveReadError("curve_unavailable", _READ_FAILED)
@@ -185,7 +258,7 @@ def _verify_result(result: object, *, mint: str, address: str) -> VerifiedCurve:
     if type(lamports) is not int or lamports <= 0:
         raise CurveReadError("curve_inconsistent", _INCONSISTENT)
     try:
-        state = decode_curve_account_base64(value.get("data"))
+        state = curve_state_from_account(value.get("data"))
     except CurveDecodeError as exc:
         raise CurveReadError("curve_inconsistent", _INCONSISTENT) from exc
     _check_bounds(state.virtual_sol_reserves_lamports, state.real_sol_reserves_lamports, lamports)
