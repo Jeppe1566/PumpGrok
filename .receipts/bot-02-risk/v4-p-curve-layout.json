@@ -1,0 +1,67 @@
+{
+  "task_id": "v4-p-curve-layout",
+  "bot": "bot-02-risk",
+  "branch": "bot-02-risk/curve-layout-206",
+  "approved_by": "human:Jeppe (owner request 2026-12-14: decode live pump.fun curve sizes; the owner merges)",
+  "commands": [
+    {
+      "cmd": "uv run ruff check .",
+      "exit_code": 0
+    },
+    {
+      "cmd": "uv run ruff format --check .",
+      "exit_code": 0
+    },
+    {
+      "cmd": "uv run mypy src/",
+      "exit_code": 0
+    },
+    {
+      "cmd": "uv run pytest -q -m 'not slow' --cov=pumpgrok --cov-report=term:skip-covered --cov-fail-under=89.9",
+      "exit_code": 0,
+      "note": "coverage 90.02%, above the 89.9 floor; slow tests were not selected"
+    },
+    {
+      "cmd": "make audit",
+      "exit_code": 0,
+      "note": "pip-audit reported no known vulnerabilities for the desk and desk-signer locks"
+    },
+    {
+      "cmd": "./scripts/check.sh",
+      "exit_code": 0
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check reports no findings on this tree.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "ruff format --check reports the tree is formatted.",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "mypy on src/ exits 0.",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "The non-slow pytest suite with coverage exits 0 and reaches the 89.9 percent floor (90.02 percent).",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "pip-audit against the locked requirements exits 0.",
+      "evidence_command_index": 4
+    },
+    {
+      "claim": "scripts/check.sh exits 0.",
+      "evidence_command_index": 5
+    }
+  ],
+  "unverified": [
+    "No paper or live order was sent to a network. Fixtures are public getAccountInfo bytes from api.mainnet-beta.solana.com. PUMPGROK_RPC__API_KEY was not sent.",
+    "market.liquidity still treats a non-SOL quote's virtual reserves as lamports. market.price raises DataStale for that quote. Paper orders still refuse it because lamports do not cover the quote units.",
+    "Observe-only and latched seat_may_trade checks still run at place time, after a curve read, when the seat is the one allowed to trade that side.",
+    "The 151-byte trailer was not field-mapped. The captured completed account's trailer is zeros. Only the shared 49-byte prefix is decoded.",
+    "The slow soak suite was not run."
+  ]
+}

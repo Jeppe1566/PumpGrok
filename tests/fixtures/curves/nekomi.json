@@ -1,0 +1,16 @@
+{
+  "name": "NEKOMI",
+  "mint": "7F5WZQmzYpLHo3CDoEKPBV6gW34SoTuvkixJSNunH5gn",
+  "curve": "BxSjz1YPve2UUkSvZCusWoAMCnDufjah2Cu2hBzJvusu",
+  "slot": 481406070,
+  "commitment": "confirmed",
+  "lamports": 14623817607,
+  "owner": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+  "executable": false,
+  "data_len": 206,
+  "data_base64": "F7f4N2DYrGCK0IbzGZACALeHr2MKAAAAijh0p4iRAQC324tnAwAAAACAxqR+jQMAAJou9HQoBG04VX75IxPT0mvDXZUj+l7SH+UQJAO163XgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACsI/wGAAAAAAAAAAAAAAAAAAAAAAAAACh4lBwAAAAAmi70dCgEbThVfvkjE9PSa8NdlSP6XtIf5RAkA7XrdeA=",
+  "rpc": "https://api.mainnet-beta.solana.com",
+  "method": "getAccountInfo",
+  "captured_utc": "2026-12-14T12:20:00Z",
+  "program": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+}

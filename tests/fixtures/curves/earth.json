@@ -1,0 +1,16 @@
+{
+  "name": "EARTH",
+  "mint": "CXPXzhwyyi4t96RuKG9WYHP6JNy8m6Dvrvcb4upvpump",
+  "curve": "AGwhHsCj5wtYJAffDig7xTYLezgNsvHxNCq3W8L6vBgs",
+  "slot": 481406070,
+  "commitment": "confirmed",
+  "lamports": 140512504,
+  "owner": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+  "executable": false,
+  "data_len": 206,
+  "data_base64": "F7f4N2DYrGCiY6lWZssDAOyiZgQHAAAAosuWCtXMAgDs9kIIAAAAAACAxqR+jQMAAP/DZIYIlBZZfcGO3YSUBl1+pWpWZSfhmYdIEBixp3UHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADecwIAAAAAAF6+AAAAAAAAAACsI/wGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  "rpc": "https://api.mainnet-beta.solana.com",
+  "method": "getAccountInfo",
+  "captured_utc": "2026-12-14T12:20:00Z",
+  "program": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+}

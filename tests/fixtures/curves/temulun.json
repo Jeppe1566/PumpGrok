@@ -1,0 +1,16 @@
+{
+  "name": "TEMULUN",
+  "mint": "2hqivhCGD68f27naRXGWzfm2KPQ5nM9ddG9YTQUKpump",
+  "curve": "AFEoUfjWNrCaE1u6fSNmiMJbgLe2VDQDdMb1BcZbB75v",
+  "slot": 481406070,
+  "commitment": "confirmed",
+  "lamports": 17885202,
+  "owner": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+  "executable": false,
+  "data_len": 206,
+  "data_base64": "F7f4N2DYrGD0H76MXM8DAEKwGv0GAAAA9IerQMvQAgBCBPcAAAAAAACAxqR+jQMAAO0lWRfVPvU1rwlOZYUGkzYLEWhZO84p/ClY8/C/EupFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAACsI/wGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  "rpc": "https://api.mainnet-beta.solana.com",
+  "method": "getAccountInfo",
+  "captured_utc": "2026-12-14T12:20:00Z",
+  "program": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+}

@@ -5,10 +5,13 @@ RPC client. The API key stays in the ``x-api-key`` header the client already
 sends; this module never logs it, the endpoint, or the account bytes.
 
 The account is admitted only when it is owned by the pump program, decodes
-under the verified 49-byte layout, carries a boolean completion flag, sits
-inside sanity bounds, and its lamport balance covers the real SOL reserves it
-claims. Anything else fails closed. A successful read is not a send: the
-caller still has to quote, simulate and place one paper order.
+under the verified token-first prefix (49, 151, or 206 bytes), carries a
+boolean completion flag, sits inside sanity bounds, and its lamport balance
+covers the real quote reserves it claims. On a SOL-quoted curve those
+lamports are the quote plus fees plus rent. A non-SOL quote keeps its units
+in another account, so this check refuses it instead of pricing them as SOL.
+Anything else fails closed. A successful read is not a send: the caller still
+has to quote, simulate and place one paper order.
 """
 
 from __future__ import annotations
