@@ -1,4 +1,5 @@
 {
+  "approved_by": "human:jeppe",
   "task_id": "v4-p-standard-exit-rules",
   "bot": "bot-06-exit",
   "branch": "bot-06-exit/standard-exit-rules",
