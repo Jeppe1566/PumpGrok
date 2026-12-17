@@ -358,16 +358,41 @@ def _paper(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def _set_autonomy(policy: str, by: str, settings: Settings) -> int:
-    """Append the ``ConfigChanged`` + ``JournalNote`` pair for a level change."""
+    """Record a signed autonomy level. ``--by`` is not the authority label."""
+    del by
     store = LedgerStore(str(PAPER_LEDGER_PATH))
     try:
         ensure_paper_genesis(store, settings.risk)
         previous = read_autonomy(store)
+        try:
+            signer = oc.writer_identity()
+            message = canonical_message(
+                "autonomy",
+                {
+                    "policy": policy,
+                    "nonce": new_nonce(),
+                    "expires_at": (_utc_now().replace(microsecond=0) + timedelta(days=30)).strftime(
+                        "%Y-%m-%dT%H:%M:%SZ"
+                    ),
+                    "approved_by": signer,
+                },
+            )
+            signature = accept_signature(message)
+            oc.record_autonomy_choice(
+                store,
+                policy=policy,
+                now=_utc_now(),
+                message=message,
+                signature=signature,
+            )
+        except (EOFError, OperatorAuthorityError, oc.OperatorChoiceError) as exc:
+            _say(sys.stderr, str(exc))
+            return EXIT_CONFIG
         ts_utc = format_ts_utc(WallClock().now())
         store.append_batch(
             autonomy_rows(
                 policy,
-                by,
+                signer,
                 previous=previous,
                 ts_utc=ts_utc,
                 source="paper",
@@ -378,7 +403,7 @@ def _set_autonomy(policy: str, by: str, settings: Settings) -> int:
         store.close()
     _say(
         sys.stdout,
-        json.dumps({"ok": True, "autonomy": policy, "previous": previous, "by": by}),
+        json.dumps({"ok": True, "autonomy": policy, "previous": previous, "by": signer}),
     )
     return EXIT_OK
 

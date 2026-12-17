@@ -550,18 +550,32 @@ class TestOperatorVerbs:
         )
         assert code == 0
         payload = json.loads(out)
-        assert payload == {
-            "ok": True,
-            "autonomy": "manual-ticket",
-            "previous": "manual-ticket",
-            "by": "human:op",
-        }
+        assert payload["ok"] is True
+        assert payload["autonomy"] == "manual-ticket"
+        assert payload["previous"] == "manual-ticket"
+        assert str(payload["by"]).startswith("human:SHA256:")
         store = LedgerStore(str(tmp_path / "var" / "ledger.sqlite"))
         try:
             kinds = [event["type"] for event in store.read(limit=10000)]
         finally:
             store.close()
         assert "ConfigChanged" in kinds
+
+    def test_state_autonomy_refuses_a_missing_signature(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _no_signature(_message: str) -> str:
+            raise EOFError("no signature was pasted")
+
+        monkeypatch.setattr("pumpgrok.cli.verbs_state.accept_signature", _no_signature)
+        code, out, err = self._run(
+            tmp_path,
+            monkeypatch,
+            ["state", "autonomy", "autonomous-paper", "--by", "human:op", "--seat", "desk"],
+        )
+        assert code != 0
+        assert "signature" in err
+        assert out == ""
 
     def test_state_resume_records_resume_note(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
