@@ -19,11 +19,20 @@ import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from launch_doubles import MINT as LAUNCH_MINT
+from launch_doubles import clean_launch_response
 
 from pumpgrok.replay.clock import FixtureClock
 from pumpgrok.tools.onchain.curve_layout import CURVE_ACCOUNT_SIZE, encode_curve_fixture
 from pumpgrok.tools.onchain.rpc import RpcClient
-from pumpgrok.tools.safety.checks import ADVISORY_IDS, CHECK_IDS, REQUIRED_IDS
+from pumpgrok.tools.safety.checks import (
+    ADVISORY_IDS,
+    CHECK_IDS,
+    REPORT_REQUIRED_EXTRA,
+    REQUIRED_IDS,
+)
 from pumpgrok.tools.safety.score_report import ScoreReportIn, run_score_report
 
 START = 1469918176.385
@@ -93,9 +102,12 @@ def _clean_handler(request: httpx.Request) -> httpx.Response:
         }
     elif method == "getTokenSupply":
         result = {"context": {"slot": 9}, "value": {"amount": "1000000000000", "decimals": 6}}
-    elif method == "getSignaturesForAddress":
+    elif method == "getSignaturesForAddress" and params[0] != LAUNCH_MINT:
         result = [{"signature": "d1", "slot": 1, "blockTime": _NOW - 100}]
     else:
+        launch = clean_launch_response(method, params)
+        if launch is not None:
+            return launch
         raise AssertionError(f"unexpected method {method}")
     return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
 
@@ -119,7 +131,7 @@ async def test_full_request_on_clean_data_is_clear() -> None:
     assert out["verdict_recommendation"] == "CLEAR"
 
 
-@pytest.mark.parametrize("omitted", sorted(REQUIRED_IDS))
+@pytest.mark.parametrize("omitted", sorted(REQUIRED_IDS | REPORT_REQUIRED_EXTRA))
 async def test_omitted_required_check_forces_kill(omitted: str) -> None:
     # Holds for every required id, including the SAFE-4/SAFE-8 holder pair: the
     # advisory amendment covers blind data, not a check the request never asked for.
