@@ -145,6 +145,44 @@ async def test_malformed_first_endpoint_fails_over_to_good() -> None:
     assert await rpc.call("getFoo", []) == "recovered"
 
 
+async def test_call_outcome_keeps_the_error_code_and_drops_the_message() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {"code": -32007, "message": "https://secret.example/skipped"},
+            },
+        )
+
+    rpc = _rpc(handler)
+    outcome = await rpc.call_outcome("getBlock", [1])
+    assert outcome.error_code == -32007
+    assert outcome.result is None
+    assert "secret" not in repr(outcome.error_code)
+
+
+async def test_call_outcome_returns_a_result() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    rpc = _rpc(handler)
+    outcome = await rpc.call_outcome("getBlock", [1])
+    assert outcome.error_code is None
+    assert outcome.result == {"ok": True}
+
+
+async def test_call_outcome_transport_failure_names_no_url() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("too slow")
+
+    rpc = _rpc(handler, retry=RetryPolicy(attempts=1, base_s=0.01, max_s=0.02))
+    with pytest.raises(RpcError) as excinfo:
+        await rpc.call_outcome("getBlock", [1])
+    assert "rpc.invalid" not in str(excinfo.value)
+
+
 async def test_api_key_travels_in_header_only() -> None:
     seen: dict[str, str] = {}
 
