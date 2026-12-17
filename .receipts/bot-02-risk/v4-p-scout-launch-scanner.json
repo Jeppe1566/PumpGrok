@@ -29,6 +29,16 @@
       "cmd": "./scripts/check.sh",
       "exit_code": 0,
       "output_tail": "PumpGrok repository structure looks healthy."
+    },
+    {
+      "cmd": "uv run pytest -q ci/tests/test_security_workflows.py::TestGatesWorkflow --tb=short",
+      "exit_code": 0,
+      "output_tail": "10 passed"
+    },
+    {
+      "cmd": "python3 -P ci/gates/run_all.py --bot bot-02-risk --base origin/bot-05-rug/bundler-cluster-check --receipt .receipts/bot-02-risk/v4-p-scout-launch-scanner.json",
+      "exit_code": 1,
+      "output_tail": "G-1 PASS (11 files). G-2 FAIL: approved_by is missing. G-3 through G-8 PASS."
     }
   ],
   "claims": [
@@ -52,7 +62,8 @@
   "unverified": [
     "DexScreener is not called. Pump.fun coin enrichment is used when an HTTP client is passed, and a failed read is recorded as unavailable.",
     "The verb does not open a PumpPortal websocket. Frames come from a JSONL file. The live subscription stays on PortalFeed.",
-    "approved_by is blank for Jeppe. No live RPC call was made.",
+    "approved_by is blank for Jeppe. G-2 stays failed until that review. No live RPC call was made.",
+    "Quality Gates on the first CI run diffed this branch against main, because github.base_ref is the stack root. Comparison steps now use the pull request's immediate base. Trusted gate overlays still come from github.base_ref.",
     "The fast suite on this tree before the receipt rename reached 90.09% coverage and failed one allowlist test. That test passes after the v4-p receipt name."
   ],
   "rollback_plan": "Revert this branch with git revert. The change is source and tests only; ledger rows and operator data stay put. Recovery is a revert commit."
