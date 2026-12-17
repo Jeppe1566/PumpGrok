@@ -18,6 +18,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from operator_harness import attach_ticket_signature
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 
@@ -106,21 +108,24 @@ def _approval_payload(
     slippage: int = 50,
     rule: str = "",
 ) -> dict[str, Any]:
-    return {
-        "source": "paper",
-        "id": approval_id,
-        "kind": kind,
-        "approved_by": "human:alice",
-        "at": format_ts_utc(clock.now()),
-        "ticket_id": ticket,
-        "mint": mint,
-        "size_lamports": size,
-        "token_units": units,
-        "max_slippage_bps": slippage,
-        "exit_rule_id": rule,
-        "raw_message": f"approve {ticket} {mint}",
-        "consumed": False,
-    }
+
+    return attach_ticket_signature(
+        {
+            "source": "paper",
+            "id": approval_id,
+            "kind": kind,
+            "approved_by": "human:alice",
+            "at": format_ts_utc(clock.now()),
+            "ticket_id": ticket,
+            "mint": mint,
+            "size_lamports": size,
+            "token_units": units,
+            "max_slippage_bps": slippage,
+            "exit_rule_id": rule,
+            "raw_message": f"approve {ticket} {mint}",
+            "consumed": False,
+        }
+    )
 
 
 def _buy(

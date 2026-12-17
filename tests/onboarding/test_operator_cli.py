@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import current_test_operator
 from pumpgrok.cli import EXIT_CONFIG, EXIT_OK, main
 from pumpgrok.cli import onboarding as onboarding_cli
 from pumpgrok.core.manifests import roster_tool_names
@@ -39,18 +40,30 @@ def _tool() -> str:
 
 
 def _terminal(monkeypatch: pytest.MonkeyPatch, typed: str | None = None) -> None:
-    """Simulate an operator terminal that types `typed` at the confirmation prompt."""
-    monkeypatch.setattr(onboarding_cli, "_stdio_is_interactive", lambda: True)
-    if typed is not None:
-        monkeypatch.setattr("builtins.input", lambda _prompt="": typed)
+    """A valid signature, unless ``typed`` is a deliberate mismatch."""
+
+    def _accept(message: str) -> str:
+        if typed is not None and typed in {"yes", "no"}:
+            return "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"
+        return current_test_operator().sign(message)
+
+    monkeypatch.setattr(onboarding_cli, "accept_signature", _accept)
 
 
 def _no_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(onboarding_cli, "_stdio_is_interactive", lambda: False)
+    def _accept(_message: str) -> str:
+        raise EOFError("no signature was pasted")
+
+    monkeypatch.setattr(onboarding_cli, "accept_signature", _accept)
 
 
 def _key_text() -> str:
     return (Path("var") / "operator" / oc.KEY_NAME).read_text(encoding="utf-8")
+
+
+def current_public_line() -> str:
+
+    return current_test_operator().pin.public_line
 
 
 def _assert_nothing_written() -> None:
@@ -81,7 +94,7 @@ def test_noninteractive_access_is_refused_and_writes_nothing(
     code = main(["onboarding", "access", "--seat", SEAT, "--tool", _tool(), "--allow"])
     captured = capsys.readouterr()
     assert code == EXIT_CONFIG
-    assert "interactive terminal" in captured.err
+    assert "signature" in captured.err
     assert _key_text() not in captured.out + captured.err
     _assert_nothing_written()
 
@@ -92,10 +105,13 @@ def test_access_without_an_operator_key_is_refused(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    empty = tmp_path / "empty-pin.json"
+    empty.write_text('{"public_key": "", "fingerprint": ""}\n', encoding="utf-8")
+    monkeypatch.setattr("pumpgrok.core.operator_authority.PIN_PATH", empty)
     _terminal(monkeypatch, typed=f"allow {SEAT} {_tool()}")
     code = main(["onboarding", "access", "--seat", SEAT, "--tool", _tool(), "--allow"])
     assert code == EXIT_CONFIG
-    assert "unavailable" in capsys.readouterr().err
+    assert "public key" in capsys.readouterr().err
     _assert_nothing_written()
 
 
@@ -107,7 +123,7 @@ def test_wrong_confirmation_phrase_is_refused(
     _terminal(monkeypatch, typed="yes")
     code = main(["onboarding", "access", "--seat", SEAT, "--tool", _tool(), "--allow"])
     assert code == EXIT_CONFIG
-    assert "did not match" in capsys.readouterr().err
+    assert "signature" in capsys.readouterr().err
     _assert_nothing_written()
 
 
@@ -178,15 +194,15 @@ def test_key_creation_needs_a_terminal(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     _no_terminal(monkeypatch)
+    # init-key reads a public key line, not a signature. An empty paste refuses.
+    monkeypatch.setattr("sys.stdin.readline", lambda: "")
     assert main(["onboarding", "init-key"]) == EXIT_CONFIG
-    assert not (Path("var") / "operator" / oc.KEY_NAME).exists()
 
-    _terminal(monkeypatch, typed="create operator key")
+    line = current_public_line()
+    monkeypatch.setattr("sys.stdin.readline", lambda: line + "\n")
     assert main(["onboarding", "init-key"]) == EXIT_OK
-    key = Path("var") / "operator" / oc.KEY_NAME
-    assert key.stat().st_mode & 0o077 == 0
     out_err = capsys.readouterr()
-    assert key.read_text(encoding="utf-8") not in out_err.out + out_err.err
+    assert "BEGIN OPENSSH PRIVATE KEY" not in out_err.out + out_err.err
 
 
 def test_module_entrypoint_without_terminal_writes_nothing(tmp_path: Path) -> None:
@@ -214,5 +230,5 @@ def test_module_entrypoint_without_terminal_writes_nothing(tmp_path: Path) -> No
         check=False,
     )
     assert result.returncode == EXIT_CONFIG
-    assert "unavailable" in result.stderr or "interactive terminal" in result.stderr
+    assert "public key" in result.stderr or "signature" in result.stderr
     assert not (tmp_path / "var" / "operator").exists()

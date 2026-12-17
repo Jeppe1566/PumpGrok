@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from operator_harness import sign_clear
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 import pytest
@@ -120,14 +122,20 @@ def _position(store: LedgerStore, clock: FixtureClock, mint: str, units: int, ba
     )
 
 
-def _human_approval(clock: FixtureClock, ids: IdFactory, kind: str) -> ApprovalRecord:
-    return ApprovalRecord(
+def _human_approval(
+    clock: FixtureClock, ids: IdFactory, kind: str, reason: str = "reviewed"
+) -> ApprovalRecord:
+
+    record = ApprovalRecord(
         id=f"apr-{ids.ulid()}",
         kind=kind,  # type: ignore[arg-type]
         approved_by="human:alice",
-        raw_message="human clear",
+        raw_message=reason,
         at=datetime.fromtimestamp(clock.now(), UTC),
     )
+    if kind in ("halt_clear", "killswitch_clear"):
+        return sign_clear(record, reason, action=kind)
+    return record
 
 
 def test_parse_kill_line_shapes() -> None:
@@ -239,7 +247,7 @@ def test_clear_refused_while_live_then_accepted(tmp_path: Path) -> None:
                 _human_approval(clock, ids, "halt_clear"), "wrong kind", ts_utc=format_ts_utc(START)
             )
         ks.request_clear(
-            _human_approval(clock, ids, "killswitch_clear"),
+            _human_approval(clock, ids, "killswitch_clear", "all clear"),
             "all clear",
             ts_utc=format_ts_utc(START),
         )
@@ -251,7 +259,9 @@ def test_clear_refused_while_live_then_accepted(tmp_path: Path) -> None:
         with pytest.raises(ClearRefused):
             ks_env = KillSwitch(clock, store=store, env={"PUMPGROK_KILLSWITCH": "1"})
             ks_env.request_clear(
-                _human_approval(clock, ids, "killswitch_clear"), "x", ts_utc=format_ts_utc(START)
+                _human_approval(clock, ids, "killswitch_clear", "x"),
+                "x",
+                ts_utc=format_ts_utc(START),
             )
     finally:
         store.close()
@@ -468,7 +478,7 @@ def test_halt_clear_twice_same_day_with_distinct_approvals(tmp_path: Path) -> No
         assert engine.check(_buy(clock, ids), seat="bot-04-sniper").passed is True
         _halt(store, clock, "drawdown", "halt-b")
         assert engine.check(_buy(clock, ids), seat="bot-04-sniper").reason == "halted"
-        second = _human_approval(clock, ids, "halt_clear")
+        second = _human_approval(clock, ids, "halt_clear", "reviewed again")
         engine.request_halt_clear(second, "reviewed again")
         assert engine.check(_buy(clock, ids), seat="bot-04-sniper").passed is True
         cleared = store.read(types=["HaltCleared"], limit=None)
@@ -484,7 +494,7 @@ def test_halt_clear_twice_same_day_with_distinct_approvals(tmp_path: Path) -> No
         assert {row["payload"]["id"] for row in consumed} == {first.id, second.id}
         _halt(store, clock, "daily_loss", "halt-c")
         with pytest.raises(ValueError, match="already consumed"):
-            engine.request_halt_clear(first, "reuse")
+            engine.request_halt_clear(first, "reviewed")
     finally:
         store.close()
 
@@ -505,14 +515,14 @@ def test_kill_clear_same_reason_after_reengage_succeeds(tmp_path: Path) -> None:
         killswitch.write_text("cause one", encoding="utf-8")
         ks.observe(ts_utc=format_ts_utc(START))
         killswitch.unlink()
-        first = _human_approval(clock, ids, "killswitch_clear")
+        first = _human_approval(clock, ids, "killswitch_clear", "all clear")
         ks.request_clear(first, "all clear", ts_utc=format_ts_utc(START))
         assert ks.poll().active is False
         killswitch.write_text("cause two", encoding="utf-8")
         ks.observe(ts_utc=format_ts_utc(START))
         killswitch.unlink()
         assert ks.poll().active is True
-        second = _human_approval(clock, ids, "killswitch_clear")
+        second = _human_approval(clock, ids, "killswitch_clear", "all clear")
         ks.request_clear(second, "all clear", ts_utc=format_ts_utc(START))
         assert ks.poll().active is False
         assert store.by_key(f"consumed|{second.id}") is not None

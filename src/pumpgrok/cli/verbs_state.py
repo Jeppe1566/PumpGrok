@@ -9,7 +9,7 @@ import logging
 import os
 import sqlite3
 import sys
-from datetime import UTC, datetime
+from datetime import timedelta
 from pathlib import Path
 
 from pumpgrok.cli.codes import (
@@ -26,6 +26,7 @@ from pumpgrok.cli.errors import (
     _say,
     _tool_error,
 )
+from pumpgrok.cli.operator_io import accept_signature
 from pumpgrok.cli.paper_trade import run_paper_trade
 from pumpgrok.cli.validators import (
     _human_by,
@@ -45,6 +46,12 @@ from pumpgrok.config.settings import ConfigError, Settings, health_port
 from pumpgrok.core.approvals import ApprovalRecord
 from pumpgrok.core.ids import IdFactory
 from pumpgrok.core.manifests import EXPECTED_SEAT_IDS, roster_tool_names
+from pumpgrok.core.operator_authority import (
+    OperatorAuthorityError,
+    canonical_message,
+    new_nonce,
+    verify_message,
+)
 from pumpgrok.core.tool import Tool
 from pumpgrok.datafeed import transport as datafeed_transport
 from pumpgrok.doctor import (
@@ -376,9 +383,50 @@ def _set_autonomy(policy: str, by: str, settings: Settings) -> int:
     return EXIT_OK
 
 
+def _signed_clear(action: str, by: str, reason: str) -> ApprovalRecord:
+    """Build a clear approval and require the operator's signature over ``reason``."""
+    signer = oc.writer_identity()
+    message = canonical_message(
+        action,
+        {
+            "reason": reason,
+            "nonce": new_nonce(),
+            "expires_at": (_utc_now().replace(microsecond=0) + timedelta(days=1)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
+            "approved_by": signer,
+        },
+    )
+    try:
+        signature = accept_signature(message)
+    except EOFError as exc:
+        raise oc.OperatorChoiceError(f"refused: {exc}") from exc
+    try:
+        verified = verify_message(message, signature, now=_utc_now())
+    except OperatorAuthorityError as exc:
+        raise oc.OperatorChoiceError(str(exc)) from exc
+    return ApprovalRecord(
+        id=_mint_approval_id(),
+        kind="halt_clear" if action == "halt_clear" else "killswitch_clear",
+        approved_by=signer,
+        raw_message=reason,
+        at=_utc_now(),
+        signed_message=message,
+        signature=signature,
+        nonce=verified.nonce,
+        expires_at=verified.fields["expires_at"],
+    )
+
+
 def _halt_clear(by: str, reason: str, settings: Settings) -> int:
     """Append ``HaltCleared`` plus the consumed ``halt_clear`` approval (R5)."""
+    del by
     verb = "state halt --clear"
+    try:
+        approval = _signed_clear("halt_clear", "", reason)
+    except oc.OperatorChoiceError as exc:
+        _say(sys.stderr, str(exc))
+        return EXIT_CONFIG
     store = LedgerStore(str(PAPER_LEDGER_PATH))
     try:
         ensure_paper_genesis(store, settings.risk)
@@ -390,20 +438,16 @@ def _halt_clear(by: str, reason: str, settings: Settings) -> int:
             clock=clock,
             limits=settings.limits,
         )
-        approval = ApprovalRecord(
-            id=_mint_approval_id(),
-            kind="halt_clear",
-            approved_by=by,
-            raw_message=reason,
-            at=datetime.fromtimestamp(clock.now(), UTC),
-        )
         try:
             engine.request_halt_clear(approval, reason, source="paper", correlation_id="desk")
         except (ValueError, sqlite3.IntegrityError, LedgerInconsistent) as exc:
             return _tool_error(verb, "halt_clear_refused", str(exc))
     finally:
         store.close()
-    _say(sys.stdout, json.dumps({"ok": True, "halt": "cleared", "by": by, "reason": reason}))
+    _say(
+        sys.stdout,
+        json.dumps({"ok": True, "halt": "cleared", "by": approval.approved_by, "reason": reason}),
+    )
     return EXIT_OK
 
 
@@ -476,13 +520,11 @@ def _killswitch_clear(by: str, reason: str, settings: Settings, strategy: str | 
             store=store,
             killswitch_path=killswitch_file(Path("var") / "desk"),
         )
-        approval = ApprovalRecord(
-            id=_mint_approval_id(),
-            kind="killswitch_clear",
-            approved_by=by,
-            raw_message=reason,
-            at=datetime.fromtimestamp(clock.now(), UTC),
-        )
+        try:
+            approval = _signed_clear("killswitch_clear", by, reason)
+        except oc.OperatorChoiceError as exc:
+            _say(sys.stderr, str(exc))
+            return EXIT_CONFIG
         try:
             if strategy is None:
                 switch.request_clear(
@@ -496,7 +538,7 @@ def _killswitch_clear(by: str, reason: str, settings: Settings, strategy: str | 
             return _tool_error(verb, "killswitch_clear_refused", str(exc))
     finally:
         store.close()
-    result = {"ok": True, "killswitch": "cleared", "by": by, "reason": reason}
+    result = {"ok": True, "killswitch": "cleared", "by": approval.approved_by, "reason": reason}
     if strategy is not None:
         result["strategy"] = strategy
     _say(sys.stdout, json.dumps(result))

@@ -32,6 +32,7 @@ from pathlib import Path
 from pumpgrok.config.sections.v4 import resolve_wake_mode
 from pumpgrok.config.settings import ConfigError, Settings, current_profile
 from pumpgrok.core.manifests import EXPECTED_SEAT_IDS, roster_tool_names
+from pumpgrok.core.operator_authority import OperatorAuthorityError, legacy_key_paths, load_pin
 from pumpgrok.ledger import operator_choices as oc
 from pumpgrok.ledger.paths import PAPER_LEDGER_PATH
 
@@ -444,8 +445,36 @@ def doctor_report(settings: Settings, *, wake_mode: str | None = None) -> list[s
         lines.append("warn  /metrics (not served: health.port=0, only `run --serve` binds a port)")
     else:
         lines.extend(probe.line() for probe in probe_served_endpoints(port))
-    lines.append(f"doctor: {present} present, {absent} not-yet-implemented (warnings), exit 0")
+    failed, authority = authority_lines()
+    lines.extend(authority)
+    code = 1 if failed else 0
+    lines.append(f"doctor: {present} present, {absent} not-yet-implemented (warnings), exit {code}")
     return lines
+
+
+def authority_lines(root: Path | None = None) -> tuple[bool, list[str]]:
+    """Authority mode, and whether doctor must fail. Legacy key files are a warning only."""
+    lines: list[str] = []
+    failed = False
+    try:
+        pin = load_pin()
+    except OperatorAuthorityError as exc:
+        lines.append(f"fail  authority mode=unpinned ({exc})")
+        failed = True
+        pin = None
+    if pin is None and not failed:
+        lines.append(
+            "fail  authority mode=unpinned"
+            " (src/pumpgrok/config/operator_authority.json has no public key)"
+        )
+        failed = True
+    elif pin is not None:
+        lines.append(f"ok    authority mode=sshsig fingerprint={pin.fingerprint}")
+    for path in legacy_key_paths(root):
+        lines.append(
+            f"warn  legacy operator.key present at {path} (not authority; remove after re-signing)"
+        )
+    return failed, lines
 
 
 # ONB-01 / ONB-02: the operator input inventory, per mode. Presence and source only.

@@ -13,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from execution.replay_support import replay_authority, tick
+from operator_harness import signed_autonomy
 from pumpgrok.core.adapter import OrderRequest
 from pumpgrok.core.approvals import ApprovalRecord, parse_human_phrase, record_human_approval
 from pumpgrok.core.errors import OrderRejectedError
@@ -245,7 +246,8 @@ def test_autonomy_level_switch_is_human_only_and_journaled(tmp_path: Path) -> No
         assert [row["type"] for row in rows] == ["ConfigChanged", "JournalNote"]
         assert rows[0]["payload"]["keys_changed"] == ["autonomy_level"]
         assert rows[1]["payload"]["note_kind"] == "note"
-        store.append_batch(rows)
+
+        signed_autonomy(store, "autonomous-paper", datetime.fromtimestamp(clock.now(), UTC))
         assert read_autonomy(store) == "autonomous-paper"
     finally:
         store.close()

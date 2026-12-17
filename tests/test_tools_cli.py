@@ -423,12 +423,10 @@ class TestOperatorVerbs:
         )
         assert code == 0
         payload = json.loads(out)
-        assert payload == {
-            "ok": True,
-            "killswitch": "cleared",
-            "by": "human:op",
-            "reason": "03-07 red",
-        }
+        assert payload["ok"] is True
+        assert payload["killswitch"] == "cleared"
+        assert payload["reason"] == "03-07 red"
+        assert str(payload["by"]).startswith("human:SHA256:")
         assert (tmp_path / "var" / "ledger.sqlite").is_file()
         store = LedgerStore(str(tmp_path / "var" / "ledger.sqlite"))
         try:
@@ -438,7 +436,7 @@ class TestOperatorVerbs:
         finally:
             store.close()
         assert "KillSwitchCleared" in kinds
-        assert cleared[0]["payload"]["cleared_by"] == "human:op"
+        assert cleared[0]["payload"]["cleared_by"] == payload["by"]
         recorded = [event for event in events if event["type"] == "ApprovalRecorded"]
         assert {event["payload"]["kind"] for event in recorded} == {"killswitch_clear"}
         assert all(event["payload"]["consumed"] is True for event in recorded)
@@ -527,7 +525,11 @@ class TestOperatorVerbs:
             ["state", "halt", "--clear", "--by", "human:op", "--reason", "r", "--seat", "desk"],
         )
         assert code == 0
-        assert json.loads(out) == {"ok": True, "halt": "cleared", "by": "human:op", "reason": "r"}
+        body = json.loads(out)
+        assert body["ok"] is True
+        assert body["halt"] == "cleared"
+        assert body["reason"] == "r"
+        assert str(body["by"]).startswith("human:SHA256:")
         store = LedgerStore(str(tmp_path / "var" / "ledger.sqlite"))
         try:
             events = store.read(limit=10000)

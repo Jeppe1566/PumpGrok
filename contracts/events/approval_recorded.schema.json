@@ -67,6 +67,26 @@
       "default": false,
       "title": "Consumed",
       "type": "boolean"
+    },
+    "signed_message": {
+      "default": "",
+      "title": "Signed Message",
+      "type": "string"
+    },
+    "signature": {
+      "default": "",
+      "title": "Signature",
+      "type": "string"
+    },
+    "nonce": {
+      "default": "",
+      "title": "Nonce",
+      "type": "string"
+    },
+    "expires_at": {
+      "default": "",
+      "title": "Expires At",
+      "type": "string"
     }
   },
   "required": [

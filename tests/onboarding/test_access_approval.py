@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from operator_harness import signed_tool_choice
 from pumpgrok.core.bot import BotManifest
 from pumpgrok.core.errors import PermissionDenied
 from pumpgrok.core.ids import CorrelationId, IdFactory, bind_correlation
@@ -67,7 +68,7 @@ def _grants(contracts: Path = REPO_ROSTERS) -> oc.OperatorGrants:
 def _record(decision: str, seat: str = SEAT, tool_name: str | None = None) -> None:
     store = LedgerStore(LEDGER)
     try:
-        oc.record_tool_choice(
+        signed_tool_choice(
             store,
             seat=seat,
             tool=tool_name or _tool_names(seat)[0],
@@ -107,7 +108,7 @@ def test_writer_refuses_a_tool_outside_the_roster(operator_home: Path) -> None:
     store = LedgerStore(LEDGER)
     try:
         with pytest.raises(oc.OperatorChoiceError, match="not in the roster"):
-            oc.record_tool_choice(
+            signed_tool_choice(
                 store,
                 seat=SEAT,
                 tool="exec.live_place",
@@ -213,15 +214,18 @@ def test_changed_roster_removes_a_stale_grant(operator_home: Path, tmp_path: Pat
     assert _grants(contracts).allows(SEAT, name) is False
 
 
-def test_missing_or_loose_key_denies(operator_home: Path) -> None:
+def test_missing_or_loose_key_denies(operator_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The legacy key file is not authority. Only a missing pin denies a signed grant."""
     name = _tool_names()[0]
     _record("allow")
     key = Path("var") / "operator" / oc.KEY_NAME
     key.chmod(0o644)
-    assert _grants().allows(SEAT, name) is False
-    key.chmod(0o600)
     assert _grants().allows(SEAT, name) is True
     key.unlink()
+    assert _grants().allows(SEAT, name) is True
+    empty = operator_home / "empty-pin.json"
+    empty.write_text('{"public_key": "", "fingerprint": ""}\n', encoding="utf-8")
+    monkeypatch.setattr("pumpgrok.core.operator_authority.PIN_PATH", empty)
     assert _grants().allows(SEAT, name) is False
 
 
@@ -236,22 +240,22 @@ def test_corrupt_protected_store_denies_everything(operator_home: Path) -> None:
 def test_writer_refuses_when_not_the_key_owner(
     operator_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """File ownership is not authority. A valid signature records the grant."""
     owner = Path("var") / "operator" / oc.KEY_NAME
     monkeypatch.setattr(oc.os, "geteuid", lambda: owner.stat().st_uid + 1)
     store = LedgerStore(LEDGER)
     try:
-        with pytest.raises(oc.OperatorChoiceError, match="owns"):
-            oc.record_tool_choice(
-                store,
-                seat=SEAT,
-                tool=_tool_names()[0],
-                decision="allow",
-                contracts_dir=REPO_ROSTERS,
-                now=NOW,
-            )
+        signed_tool_choice(
+            store,
+            seat=SEAT,
+            tool=_tool_names()[0],
+            decision="allow",
+            contracts_dir=REPO_ROSTERS,
+            now=NOW,
+        )
     finally:
         store.close()
-    assert not CHOICES.exists()
+    assert _grants().allows(SEAT, _tool_names()[0]) is True
 
 
 class _Clock:

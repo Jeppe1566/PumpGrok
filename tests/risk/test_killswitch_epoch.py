@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import sign_clear
 from pumpgrok.core.approvals import ApprovalRecord
 from pumpgrok.core.ids import IdFactory
 from pumpgrok.ledger.store import LedgerStore
@@ -32,12 +33,17 @@ def _store(tmp_path: Path) -> LedgerStore:
 
 
 def _human_clear(clock: FixtureClock, ids: IdFactory) -> ApprovalRecord:
-    return ApprovalRecord(
-        id=f"apr-{ids.ulid()}",
-        kind="killswitch_clear",
-        approved_by="human:alice",
-        raw_message="human clear",
-        at=datetime.fromtimestamp(clock.now(), UTC),
+
+    return sign_clear(
+        ApprovalRecord(
+            id=f"apr-{ids.ulid()}",
+            kind="killswitch_clear",
+            approved_by="human:alice",
+            raw_message="all clear",
+            at=datetime.fromtimestamp(clock.now(), UTC),
+        ),
+        "all clear",
+        action="killswitch_clear",
     )
 
 

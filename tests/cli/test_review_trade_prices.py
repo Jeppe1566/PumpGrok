@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import signed_tool_choice
 from pumpgrok.cli import main
 from pumpgrok.core.approvals import parse_human_phrase, record_human_approval
 from pumpgrok.core.ids import IdFactory
@@ -69,9 +70,7 @@ def _grant_roster(seat: str) -> None:
     store = LedgerStore(str(Path("var") / "ledger.sqlite"))
     try:
         for tool in sorted(roster_tool_names(oc.DEFAULT_CONTRACTS_DIR, seat)):
-            oc.record_tool_choice(
-                store, seat=seat, tool=tool, decision="allow", now=datetime.now(UTC)
-            )
+            signed_tool_choice(store, seat=seat, tool=tool, decision="allow", now=datetime.now(UTC))
     finally:
         store.close()
 
