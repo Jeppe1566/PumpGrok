@@ -8,13 +8,15 @@ Offline only: temp ledger, in-package bounds, no network.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 
+from operator_harness import signed_autonomy
 from pumpgrok.backtest.harness import HarnessResult
 from pumpgrok.backtest.metrics import MetricsReport
-from pumpgrok.ledger.autonomy import autonomy_rows, read_autonomy
+from pumpgrok.ledger.autonomy import read_autonomy
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.upgrade.bounds import Bounds, load_bounds
 from pumpgrok.upgrade.gate import (
@@ -65,16 +67,7 @@ def _store(tmp_path, *, autonomous: bool) -> LedgerStore:
     """A temp ledger reading as autonomous-paper, or manual-ticket default."""
     store = LedgerStore(str(tmp_path / "ledger.sqlite"))
     if autonomous:
-        store.append_batch(
-            autonomy_rows(
-                "autonomous-paper",
-                "human:UPGRADE-TEST",
-                previous="",
-                ts_utc="2026-01-01T00:00:00Z",
-                source="paper",
-                correlation_id="upgrade-gate-test",
-            )
-        )
+        signed_autonomy(store, "autonomous-paper", datetime(2026, 1, 1, tzinfo=UTC))
         assert read_autonomy(store) == "autonomous-paper"
     return store
 

@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from operator_harness import current_test_operator, sign_clear
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 import pytest
@@ -92,14 +94,20 @@ def _sell(ids: IdFactory, units: int = 3_000_000) -> OrderRequest:
     )
 
 
-def _clear_approval(clock: FixtureClock, ids: IdFactory, kind: str = "killswitch_clear"):
-    return ApprovalRecord(
+def _clear_approval(
+    clock: FixtureClock, ids: IdFactory, kind: str = "killswitch_clear", reason: str = "all clear"
+):
+    record = ApprovalRecord(
         id=f"apr-{ids.ulid()}",
         kind=kind,  # type: ignore[arg-type]
         approved_by="human:alice",
-        raw_message="clear",
+        raw_message=reason,
         at=datetime.fromtimestamp(clock.now(), UTC),
     )
+    if kind != "killswitch_clear":
+        return record
+
+    return sign_clear(record, reason, action="killswitch_clear")
 
 
 def _key_seq() -> Any:
@@ -204,12 +212,20 @@ def test_human_clear_unblocks_buys(tmp_path: Path) -> None:
     clock = FixtureClock(start=START)
     store = _store(tmp_path)
     record_strategy_kill(store, STRATEGY, "bad behaviour", ts_utc=format_ts_utc(clock.now()))
+
+    operator = current_test_operator()
+    message = operator.message(
+        "strategy_kill",
+        {"strategy": STRATEGY, "decision": "clear", "reason": "reviewed"},
+    )
     clear_strategy_kill(
         store,
         STRATEGY,
         ts_utc=format_ts_utc(clock.now()),
-        approved_by="human:alice",
+        approved_by=operator.label,
         approval_id="apr-01H00000000000000000000000",
+        signed_message=message,
+        signature=operator.sign(message),
     )
     assert killed_strategies(store) == set()
     engine = _engine(store, clock)

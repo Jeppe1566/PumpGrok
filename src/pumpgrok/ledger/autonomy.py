@@ -14,7 +14,10 @@ regardless of the ledger.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from pumpgrok.ledger.operator_choices import OPERATOR_DIR, OperatorChoiceError, read_authority
 
 if TYPE_CHECKING:
     from pumpgrok.ledger.store import LedgerStore
@@ -28,26 +31,25 @@ def autonomy_note_text(policy: str, by: str) -> str:
 
 
 def read_autonomy(store: LedgerStore) -> str:
-    """Latest operator ``ConfigChanged`` autonomy level; ``manual-ticket`` when never set.
+    """Latest signed autonomy grant; ``manual-ticket`` when none verifies.
 
-    Only ``ConfigChanged`` rows with ``autonomy_level`` in ``keys_changed``, a
-    valid policy in ``new_hash`` and a human ``by`` count. JournalNote text is
-    free-form seat output and is never read as policy.
+    A ``ConfigChanged`` row whose ``by`` starts with ``human:`` is not a grant.
+    JournalNote text is free-form seat output and is never read as policy.
     """
-    level = "manual-ticket"
-    for event in store.read(types=["ConfigChanged"], limit=None):
-        payload = event.get("payload", {})
-        if not isinstance(payload, dict):
+    ledger = Path(store.path)
+    directories = (OPERATOR_DIR, ledger.parent / "operator")
+    for directory in directories:
+        try:
+            decisions = read_authority(directory, ledger)
+        except (OperatorChoiceError, OSError, ValueError):
             continue
-        keys = payload.get("keys_changed")
-        policy = payload.get("new_hash")
-        by = payload.get("by")
-        if not isinstance(keys, list) or "autonomy_level" not in keys:
+        decision = decisions.get("autonomy")
+        if decision is None or not decision.bound:
             continue
-        if policy not in AUTONOMY_LEVELS or not str(by or "").startswith("human:"):
-            continue
-        level = str(policy)
-    return level
+        policy = decision.payload.get("policy")
+        if policy in AUTONOMY_LEVELS:
+            return str(policy)
+    return "manual-ticket"
 
 
 def autonomy_rows(

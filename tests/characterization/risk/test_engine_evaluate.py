@@ -27,6 +27,8 @@ from typing import Any
 
 import pytest
 
+from operator_harness import attach_ticket_signature
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "replay"))
 
 from pin_support import pinned_process_state
@@ -108,21 +110,24 @@ def _approval_payload(
     units: int = 0,
     rule: str = "",
 ) -> dict[str, Any]:
-    return {
-        "source": "paper",
-        "id": approval_id,
-        "kind": kind,
-        "approved_by": "human:alice",
-        "at": format_ts_utc(clock.now()),
-        "ticket_id": TICKET,
-        "mint": mint,
-        "size_lamports": size,
-        "token_units": units,
-        "max_slippage_bps": 50,
-        "exit_rule_id": rule,
-        "raw_message": f"approve {TICKET} {mint}",
-        "consumed": False,
-    }
+
+    return attach_ticket_signature(
+        {
+            "source": "paper",
+            "id": approval_id,
+            "kind": kind,
+            "approved_by": "human:alice",
+            "at": format_ts_utc(clock.now()),
+            "ticket_id": TICKET,
+            "mint": mint,
+            "size_lamports": size,
+            "token_units": units,
+            "max_slippage_bps": 50,
+            "exit_rule_id": rule,
+            "raw_message": f"approve {TICKET} {mint}",
+            "consumed": False,
+        }
+    )
 
 
 def _fill_payload(ids: IdFactory, side: str, mint: str, cash_delta: int = 0) -> dict[str, Any]:

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import current_test_operator
 from pumpgrok.cli import EXIT_CONFIG, EXIT_OK, main
 
 _BY = "human:operator"
@@ -28,22 +29,27 @@ def confirm_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _confirm(expires: str) -> int:
+def _confirm(expires: str, monkeypatch: pytest.MonkeyPatch | None = None) -> int:
+    if monkeypatch is not None:
+        monkeypatch.setattr(
+            "pumpgrok.cli.verbs_ops.accept_signature",
+            lambda message: current_test_operator().sign(message),
+        )
     return main(["live", "confirm", "--by", _BY, "--notional-cap", _CAP, "--expires", expires])
 
 
 def test_offset_expiry_is_recorded_as_the_utc_instant(
-    confirm_env: Path, capsys: pytest.CaptureFixture[str]
+    confirm_env: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert _confirm(_FAR_FUTURE_PLUS_05) == EXIT_OK
+    assert _confirm(_FAR_FUTURE_PLUS_05, monkeypatch) == EXIT_OK
     record = json.loads((confirm_env / "var" / "live_confirmation.json").read_text("utf-8"))
     assert record["expires_at"] == _FAR_FUTURE_UTC
 
 
 def test_zulu_expiry_is_recorded_unchanged(
-    confirm_env: Path, capsys: pytest.CaptureFixture[str]
+    confirm_env: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert _confirm("2099-01-01T00:00:00Z") == EXIT_OK
+    assert _confirm("2099-01-01T00:00:00Z", monkeypatch) == EXIT_OK
     record = json.loads((confirm_env / "var" / "live_confirmation.json").read_text("utf-8"))
     assert record["expires_at"] == _FAR_FUTURE_UTC
 

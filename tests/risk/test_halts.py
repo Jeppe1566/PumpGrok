@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from operator_harness import current_test_operator, sign_clear
 from pumpgrok.core.adapter import OrderRequest
 from pumpgrok.core.approvals import ApprovalRecord
 from pumpgrok.core.ids import IdFactory
@@ -204,17 +205,22 @@ async def test_human_clear_still_releases_a_latched_halt(tmp_path: Path) -> None
         except Exception:
             bot_clear = None
         assert bot_clear is None
-        human = ApprovalRecord(
-            id=f"apr-{ids.ulid()}",
-            kind="halt_clear",
-            approved_by="human:alice",
-            raw_message="all clear",
-            at=datetime.fromtimestamp(clock.now(), UTC),
+
+        human = sign_clear(
+            ApprovalRecord(
+                id=f"apr-{ids.ulid()}",
+                kind="halt_clear",
+                approved_by="human:alice",
+                raw_message="all clear",
+                at=datetime.fromtimestamp(clock.now(), UTC),
+            ),
+            "all clear",
+            action="halt_clear",
         )
         engine.request_halt_clear(human, "all clear")
         cleared = store.read(types=["HaltCleared"], limit=None)
         assert len(cleared) == 1
-        assert cleared[0]["payload"]["cleared_by"] == "human:alice"
+        assert cleared[0]["payload"]["cleared_by"] == current_test_operator().label
         status = await run_halt_status(HaltStatusIn(), store, None, clock)
         assert status["halted"] is False
         assert engine.check(_buy(clock, ids), seat="bot-04-sniper").passed is True

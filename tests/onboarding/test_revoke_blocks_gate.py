@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import signed_tool_choice
 from pumpgrok.cli import verbs_state
 from pumpgrok.config.settings import load_settings
 from pumpgrok.core.manifests import EXPECTED_SEAT_IDS, roster_tool_names
@@ -52,7 +53,7 @@ def _record(decision: str, pairs: list[tuple[str, str]]) -> None:
     store = LedgerStore(str(PAPER_LEDGER_PATH))
     try:
         for seat, tool in pairs:
-            oc.record_tool_choice(store, seat=seat, tool=tool, decision=decision, now=NOW)
+            signed_tool_choice(store, seat=seat, tool=tool, decision=decision, now=NOW)
     finally:
         store.close()
 
