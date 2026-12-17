@@ -136,6 +136,9 @@ def _add_scout(verbs: _VerbsAction, mode_option: _Parser) -> None:
     scout_cmd = scout.add_subparsers(dest="cmd", required=True, metavar="SCOUT")
     scout_discover = scout_cmd.add_parser("discover", help="discover new launches")
     scout_discover.add_argument("--max-leads", type=int, default=5, help="max leads this run")
+    scout_discover.add_argument(
+        "--frames", default=None, help="JSONL file of PumpPortal create frames"
+    )
     scout_pipeline = scout_cmd.add_parser("pipeline", help="ingest pipeline candidates")
     scout_pipeline.add_argument("--candidates", action="store_true", help="read candidates")
     scout_pipeline.add_argument("--limit", type=int, default=5, help="max candidates this run")
