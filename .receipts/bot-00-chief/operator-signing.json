@@ -1,0 +1,24 @@
+{
+  "task_id": "operator-signing",
+  "bot": "bot-00-chief",
+  "branch": "bot-00-chief/operator-signing-ea91",
+  "approved_by": "",
+  "commands": [
+    {
+      "id": "chief-desk-tests",
+      "cmd": "uv run pytest -q --tb=line --no-cov tests/desk/test_doctor_and_once.py tests/desk/test_healthz_autonomy_operator_ledger.py",
+      "exit_code": 0,
+      "log": "7 passed on this branch against current main product code"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "Doctor output may include an operator-authority line, and /healthz still reads a human autonomy row. The tests pass before and after SSHSIG authority lands.",
+      "evidence_command_index": 0
+    }
+  ],
+  "unverified": [
+    "approved_by is blank until a human reviewer fills it.",
+    "The full make check suite was run on the risk branch that contains the implementation, not on this docs-and-tests branch alone."
+  ]
+}
