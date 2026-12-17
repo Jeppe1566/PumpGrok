@@ -289,7 +289,7 @@ class _Lines:
 
 def _loose(git: Path, kind: str, body: bytes) -> str:
     raw = f"{kind} {len(body)}\0".encode() + body
-    digest = hashlib.sha1(raw).hexdigest()
+    digest = hashlib.sha1(raw, usedforsecurity=False).hexdigest()
     path = git / "objects" / digest[:2] / digest[2:]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(zlib.compress(raw))
@@ -574,7 +574,7 @@ def test_legacy_stat_and_unsorted_messages_fail_closed(
         oc._private_stat(loose, directory=True)
     opened = tmp_path / "opened"
     opened.mkdir()
-    os.chmod(opened, 0o707)
+    os.chmod(opened, 0o707)  # nosec B103
     with pytest.raises(oc.OperatorChoiceError, match="writable"):
         oc._private_stat(opened, directory=True)
     with pytest.raises(OperatorAuthorityError, match="not sorted"):
