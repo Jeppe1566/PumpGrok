@@ -191,6 +191,22 @@ class TestGatesWorkflow:
             assert overlay, job_name
             assert overlay[0]["env"]["BASE_REF"] == "${{ github.base_ref || 'main' }}"
 
+    def test_comparison_steps_use_the_immediate_pull_request_base(self, gates):
+        # A stacked pull request still matches branches: [main], and github.base_ref is then
+        # the stack root. Diffs must use the immediate base, or the parent's files are
+        # attributed to this seat. Trusted overlays stay on github.base_ref.
+        expected = "${{ github.event.pull_request.base.ref || github.base_ref || 'main' }}"
+        for title in (
+            "G-1 — Path ownership",
+            "Locate the verification receipt",
+            "G-3",
+            "G-4",
+        ):
+            step = _step(gates, title)
+            assert step["env"]["DIFF_REF"] == expected, title
+            assert "origin/$DIFF_REF" in step["run"], title
+            assert "${{" not in step["run"], title
+
     def test_gates_job_runs_g1_through_g7(self, gates):
         names = " | ".join(s.get("name", "") for s in gates["jobs"]["gates"]["steps"])
         for gate in ["G-1", "G-2", "G-3", "G-4", "G-5/G-6", "G-7"]:
