@@ -72,22 +72,35 @@ def _live_serve(args: argparse.Namespace, settings: Settings) -> int:
     from pumpgrok.datafeed import feed_loop  # noqa: PLC0415
 
     endpoint = args.rpc
-    try:
-        transport = datafeed_transport.make_read_transport(endpoint)
-    except ValueError as exc:
-        raise UsageError("live serve --rpc endpoint is invalid") from exc
-    return feed_loop.serve_once(
-        endpoint=endpoint,
-        transport=transport,
-        clock=WallClock(),
-        data_dir=Path("var") / "live-serve",
-        budget=settings.risk,
-        limits=settings.limits,
-        once=bool(args.once),
-        rng_seed=settings.replay.seed,
-        portal_ws_url=settings.data.ws_url,
-        exits=settings.exits,
+    if not isinstance(endpoint, str) or datafeed_transport.endpoint_carries_credential(endpoint):
+        raise UsageError("live serve --rpc must not carry a credential")
+    api_key = datafeed_transport.rpc_key_for_endpoint(
+        endpoint, settings.rpc.endpoints, settings.rpc.api_key
     )
+    try:
+        transport = datafeed_transport.make_read_transport(endpoint, api_key=api_key)
+    except ValueError:
+        raise UsageError("live serve --rpc endpoint is invalid") from None
+    try:
+        return feed_loop.serve_once(
+            endpoint=endpoint,
+            transport=transport,
+            clock=WallClock(),
+            data_dir=Path("var") / "live-serve",
+            budget=settings.risk,
+            limits=settings.limits,
+            once=bool(args.once),
+            rng_seed=settings.replay.seed,
+            portal_ws_url=settings.data.ws_url,
+            exits=settings.exits,
+            rpc_api_key=api_key,
+        )
+    except UsageError:
+        raise
+    except Exception:
+        # Connection failures, provider errors and tracebacks must not carry
+        # the RPC key, the endpoint URL, or the original exception text.
+        raise UsageError("live serve failed") from None
 
 
 def _live_verb(args: argparse.Namespace, settings: Settings) -> int:

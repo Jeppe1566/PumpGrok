@@ -4,6 +4,8 @@ Only this module opens a network socket. Callers receive a transport from
 ``make_read_transport`` or an async iterator from ``open_websocket``. Frames are
 redacted before they are recorded: header values are dropped, and query
 parameters named api-key, key or token are replaced with REDACTED.
+A paid-provider key, when supplied, travels as an ``x-api-key`` header on HTTP
+and on the websocket upgrade. It is never written into the stored URL.
 """
 
 from __future__ import annotations
@@ -13,10 +15,12 @@ import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, NamedTuple, Protocol
+from urllib.parse import urlsplit
 
 import httpx
+from pydantic import SecretStr
 from websockets.asyncio.client import connect
 
 from pumpgrok.datafeed.readonly import (
@@ -49,6 +53,8 @@ _DROPPED_KEYS = frozenset(
 _HTTP_TIMEOUT_S = 10.0
 _WS_MAX_QUEUE = 16
 _PROXY_ENV_NAMES = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+# Same header the onchain RpcClient sends for a paid-provider key (PR #4 / TOOL-002).
+RPC_API_KEY_HEADER = "x-api-key"
 
 
 def _env_proxy() -> str | None:
@@ -76,6 +82,75 @@ class _FrameRecorder(Protocol):
 def redact_text(text: str) -> str:
     """Replace API key, secret, token and key query values. The parameter name stays."""
     return _QUERY_RE.sub(lambda match: f"{match.group('name')}=REDACTED", text)
+
+
+def scrub_secret(text: str, secret: str) -> str:
+    """Drop a known secret value from ``text``. Empty secrets are a no-op."""
+    cleaned = redact_text(text)
+    if secret:
+        cleaned = cleaned.replace(secret, "REDACTED")
+    return cleaned
+
+
+def endpoint_carries_credential(endpoint: str) -> bool:
+    """True when ``endpoint`` has userinfo or a query string. The value is never returned."""
+    try:
+        parts = urlsplit(endpoint)
+    except ValueError:
+        return True
+    if parts.username is not None or parts.password is not None:
+        return True
+    if "@" in (parts.netloc or ""):
+        return True
+    return bool(parts.query)
+
+
+def rpc_key_for_endpoint(endpoint: str, configured: Sequence[str], api_key: SecretStr) -> SecretStr:
+    """The settings API key when ``endpoint``'s host is a configured RPC host; else empty.
+
+    The key is never attached to a host that is not in ``configured``, so a
+    Helius key cannot travel to PumpPortal or to a public Solana endpoint.
+    """
+    secret = api_key.get_secret_value()
+    if not secret:
+        return SecretStr("")
+    try:
+        host = urlsplit(endpoint).hostname
+    except ValueError:
+        return SecretStr("")
+    if not host:
+        return SecretStr("")
+    wanted = host.lower()
+    for item in configured:
+        try:
+            configured_host = urlsplit(item).hostname
+        except ValueError:
+            continue
+        if configured_host is not None and configured_host.lower() == wanted:
+            return api_key
+    return SecretStr("")
+
+
+def rpc_auth_headers(api_key: SecretStr | None) -> dict[str, str]:
+    """``x-api-key`` header when a non-empty key is present; otherwise no headers."""
+    if api_key is None:
+        return {}
+    key = api_key.get_secret_value()
+    if not key:
+        return {}
+    return {RPC_API_KEY_HEADER: key}
+
+
+def same_rpc_host(left: str, right: str) -> bool:
+    """True when both URLs name the same hostname, ignoring scheme and path."""
+    try:
+        left_host = urlsplit(left).hostname
+        right_host = urlsplit(right).hostname
+    except ValueError:
+        return False
+    if not left_host or not right_host:
+        return False
+    return left_host.lower() == right_host.lower()
 
 
 def redact(value: object) -> object:
@@ -108,22 +183,32 @@ def _object_payload(raw: object) -> dict[str, object]:
 class HttpxJsonRpc:
     """JSON-RPC POST over httpx. Constructed only by ``make_read_transport``."""
 
+    def __init__(self, api_key: SecretStr | None = None) -> None:
+        self._api_key = api_key if api_key is not None else SecretStr("")
+
     async def send(self, url: str, frame: dict[str, object]) -> object:
-        async with httpx.AsyncClient(
-            timeout=_HTTP_TIMEOUT_S, trust_env=False, proxy=_env_proxy()
-        ) as client:
-            response = await client.post(url, json=frame)
-            response.raise_for_status()
-            body = response.json()
+        headers = rpc_auth_headers(self._api_key)
+        try:
+            async with httpx.AsyncClient(
+                timeout=_HTTP_TIMEOUT_S, trust_env=False, proxy=_env_proxy()
+            ) as client:
+                response = await client.post(url, json=frame, headers=headers)
+                response.raise_for_status()
+                body = response.json()
+        except Exception:
+            # HTTPStatusError and connect errors carry the request URL. The
+            # read-only boundary already replaces transport failures; this
+            # keeps a raw key or URL out of any traceback that escapes first.
+            raise RuntimeError("JSON-RPC request failed") from None
         if not isinstance(body, dict):
             raise RuntimeError("JSON-RPC response is not an object")
         return body
 
 
-def make_read_transport(endpoint: str) -> ReadTransport:
+def make_read_transport(endpoint: str, *, api_key: SecretStr | None = None) -> ReadTransport:
     """The only socket factory. Validates the endpoint, then builds the HTTP transport."""
     _validate_endpoint(endpoint)
-    return HttpxJsonRpc()
+    return HttpxJsonRpc(api_key=api_key)
 
 
 async def open_websocket(url: str, *, stream: str) -> AsyncIterator[object]:
@@ -177,11 +262,13 @@ class WebsocketSession:
         *,
         clock: Clock | None = None,
         connect_fn: Callable[..., Any] | None = None,
+        api_key: SecretStr | None = None,
     ) -> None:
         _validate_endpoint(url)
         self._url = url
         self._clock = clock if clock is not None else WallClock()
         self._connect_fn = connect_fn
+        self._api_key = api_key if api_key is not None else SecretStr("")
         self._context: Any = None
         self._socket: Any = None
         self._reader: asyncio.Task[None] | None = None
@@ -205,9 +292,19 @@ class WebsocketSession:
         """How many times the reader has re-established the socket."""
         return self._reconnects
 
+    def _connect_kwargs(self) -> dict[str, Any]:
+        """Connect kwargs. The API key, when set, travels as a header only."""
+        kwargs: dict[str, Any] = {"proxy": _env_proxy(), "max_queue": _WS_MAX_QUEUE}
+        headers = rpc_auth_headers(self._api_key)
+        if headers:
+            # Official Helius docs: server-side websocket clients send
+            # X-Api-Key on the upgrade request. The stored URL stays keyless.
+            kwargs["additional_headers"] = headers
+        return kwargs
+
     async def _open(self) -> Any:
         factory = self._connect_fn if self._connect_fn is not None else connect
-        context = factory(self._url, proxy=_env_proxy(), max_queue=_WS_MAX_QUEUE)
+        context = factory(self._url, **self._connect_kwargs())
         try:
             socket = await context.__aenter__()
         except Exception as exc:
@@ -218,6 +315,9 @@ class WebsocketSession:
             # connection to exit, and websockets' __aexit__ assumes one
             # exists (it raises AttributeError, masking the real failure).
             log.warning("websocket session connect failed (%s)", type(exc).__name__)
+            secret = self._api_key.get_secret_value()
+            if secret and secret in str(exc):
+                raise RuntimeError("websocket session connect failed") from None
             raise
         self._context = context
         self._socket = socket
@@ -270,7 +370,11 @@ class WebsocketSession:
                     # recovers below; frames() consumers see later frames,
                     # never this failure.
                     log.warning("websocket session read failed (%s)", type(exc).__name__)
-                    failure = exc
+                    secret = self._api_key.get_secret_value()
+                    if secret and secret in str(exc):
+                        failure = RuntimeError("websocket session read failed")
+                    else:
+                        failure = exc
                 if self._is_closed():
                     break
                 delay = await self._recover(failure, delay)
