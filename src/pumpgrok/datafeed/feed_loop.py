@@ -287,11 +287,57 @@ def _step_in_order(desk: LivePaperDesk, order: dict[str, Any], tick: Tick) -> li
     return intents
 
 
+def _release_buy_slice(desk: LivePaperDesk, intent: Intent) -> None:
+    """Return one buy reservation to the strategy slice; never raise."""
+    if intent.side != "buy":
+        return
+    try:
+        desk.allocation.release(intent.strategy_id, intent.size_lamports)
+    except Exception as exc:  # a bookkeeping miss is journaled, never raised
+        _append_serve_note(
+            desk.store,
+            desk.clock,
+            f"serve-slice|{intent.strategy_id}|{intent.mint}|{intent.size_lamports}",
+            f"slice release failed for {intent.strategy_id} {intent.mint}: {exc}",
+        )
+
+
+async def _release_closed_buys(
+    desk: LivePaperDesk,
+    root: LivePaperRoot,
+    held_buys: dict[str, tuple[str, int]],
+) -> None:
+    """Release slice capital for filled buys whose tickets are no longer open."""
+    try:
+        open_tickets = {position.ticket_id for position in await root.adapter.positions()}
+    except Exception as exc:
+        _append_serve_note(
+            desk.store,
+            desk.clock,
+            f"serve-slice-scan|{desk.clock.now()}",
+            f"slice close scan failed: {exc}",
+        )
+        return
+    closed = [ticket_id for ticket_id in held_buys if ticket_id not in open_tickets]
+    for ticket_id in closed:
+        strategy_id, size_lamports = held_buys.pop(ticket_id)
+        try:
+            desk.allocation.release(strategy_id, size_lamports)
+        except Exception as exc:
+            _append_serve_note(
+                desk.store,
+                desk.clock,
+                f"serve-slice-close|{ticket_id}|{strategy_id}",
+                f"slice release failed for closed {ticket_id}: {exc}",
+            )
+
+
 def _make_trader_handler(
     desk_box: dict[str, LivePaperDesk],
     root_box: dict[str, LivePaperRoot],
     exit_box: dict[str, Any],
     order_box: dict[str, Any] | None = None,
+    held_buys: dict[str, tuple[str, int]] | None = None,
 ) -> Callable[[Event], Awaitable[None]]:
     """Build the serve's bus handler: curve ticks drive the trading desk.
 
@@ -318,6 +364,7 @@ def _make_trader_handler(
     order: dict[str, Any] = order_box if order_box is not None else {}
     order.setdefault("last_tick_ts", None)
     order.setdefault("dropped_out_of_order", 0)
+    held: dict[str, tuple[str, int]] = held_buys if held_buys is not None else {}
     drive_lock = asyncio.Lock()
 
     async def _trade_on_tick(event: Event) -> None:
@@ -365,15 +412,26 @@ def _make_trader_handler(
                 f"strategy drive failed for {mint}: {exc}",
             )
             return
-        await _route_intents(desk, intents)
+        await _route_intents(desk, intents, held)
         if root is not None:
             await _run_exit_cycle(desk, root, exit_box, tick.ts)
+            await _release_closed_buys(desk, root, held)
 
     return _trade_on_tick
 
 
-async def _route_intents(desk: LivePaperDesk, intents: list[Intent]) -> None:
-    """Route each intent through the desk's router as the buy seat; never raise."""
+async def _route_intents(
+    desk: LivePaperDesk,
+    intents: list[Intent],
+    held_buys: dict[str, tuple[str, int]] | None = None,
+) -> None:
+    """Route each intent through the desk's router as the buy seat; never raise.
+
+    A buy that the runtime reserved is released when the router refuses it
+    or placement fails. A placed buy stays reserved until its ticket leaves
+    the open-position set.
+    """
+    held = held_buys if held_buys is not None else {}
     for intent in intents:
         try:
             # Placement is the sniper seat's paper write: the adapter's
@@ -381,9 +439,17 @@ async def _route_intents(desk: LivePaperDesk, intents: list[Intent]) -> None:
             # come from BUY_SEAT, so bind it for the route, exactly as
             # the seat runtime binds it around the exec.place tool.
             with bind_calling_seat(BUY_SEAT):
-                await desk.router.route(intent)
+                result = await desk.router.route(intent)
         except Exception as exc:  # a failed placement is a recorded refusal
+            _release_buy_slice(desk, intent)
             _journal_serve_refusal(desk.store, desk.clock, intent, f"place failed: {exc}")
+            continue
+        if intent.side != "buy":
+            continue
+        if result.status != "placed" or result.ticket_id is None:
+            _release_buy_slice(desk, intent)
+            continue
+        held[result.ticket_id] = (intent.strategy_id, intent.size_lamports)
 
 
 _POLL_S = 0.05
@@ -398,6 +464,11 @@ _MAX_AGE_S = 10.0
 # raising, so no burst can kill the serve through this map.
 _MAX_OBSERVATIONS = 256
 _INBOX_DEPTH = 16
+# Continuous live serve keeps a bounded raw feed so logs frames cannot
+# fill the disk. ``run --record`` stays unbounded: rebuild-ticks needs
+# the full feed.jsonl. 64 MiB is a few minutes of the observed ~1 MB/s
+# logs stream and is rewritten in place when the cap is crossed.
+LIVE_SERVE_FEED_MAX_BYTES = 64 * 1024 * 1024
 
 
 class PinnedClock:
@@ -434,6 +505,21 @@ class PinnedClock:
 def recorder_factory(dataset_dir: Path, *, clock: Clock) -> LiveRecorder:
     """Default dataset recorder. Tests replace this to log call order."""
     return LiveRecorder(dataset_dir, clock=clock)
+
+
+def configure_serve_recorder(recorder: LiveRecorder, *, record_feed: bool, once: bool) -> None:
+    """Apply live-serve feed policy to the root's recorder.
+
+    ``--no-record-feed`` skips raw frames entirely. Continuous serve
+    (``once=False``) otherwise caps ``feed.jsonl`` so a multi-day paper
+    run cannot fill the disk. A bounded ``--once`` window keeps the
+    historical unbounded recording the serve tests pin.
+    """
+    if not record_feed:
+        recorder.configure_feed(record_feed=False)
+        return
+    if not once:
+        recorder.configure_feed(feed_max_bytes=LIVE_SERVE_FEED_MAX_BYTES)
 
 
 def _ws_url(endpoint: str) -> str:
@@ -859,6 +945,7 @@ async def _serve(
     operator_ledger_path: Path = PAPER_LEDGER_PATH,
     exits: ExitsSettings | None = None,
     rpc_api_key: SecretStr | None = None,
+    record_feed: bool = True,
 ) -> None:
     """Serve the live-data paper desk: subscribe on the sockets, then pump them.
 
@@ -901,6 +988,7 @@ async def _serve(
     # Tick-ordering guard state for the trader handler: last stepped ts and
     # the out-of-order drop counter (journal notes carry the same facts).
     order_box: dict[str, Any] = {"last_tick_ts": None, "dropped_out_of_order": 0}
+    held_buys: dict[str, tuple[str, int]] = {}
 
     root = await build_live_paper_root(
         mode="paper",
@@ -913,9 +1001,10 @@ async def _serve(
         limits=limits,
         max_age_s=max_age_s,
         max_observations=max_observations,
-        handler=_make_trader_handler(desk_box, root_box, exit_box, order_box),
+        handler=_make_trader_handler(desk_box, root_box, exit_box, order_box, held_buys),
         autonomy=autonomy,
     )
+    configure_serve_recorder(root.bridge.recorder, record_feed=record_feed, once=once)
     root_box["root"] = root
     try:
         # The trading desk over the root's store and adapter. Its runtime and
@@ -1092,6 +1181,7 @@ def serve_once(
     operator_ledger_path: Path = PAPER_LEDGER_PATH,
     exits: ExitsSettings | None = None,
     rpc_api_key: SecretStr | None = None,
+    record_feed: bool = True,
 ) -> int:
     """Build the live-data paper root, subscribe on the sockets and pump live frames.
 
@@ -1123,6 +1213,7 @@ def serve_once(
             operator_ledger_path=operator_ledger_path,
             exits=exits,
             rpc_api_key=rpc_api_key,
+            record_feed=record_feed,
         )
     )
     return 0

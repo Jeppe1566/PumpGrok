@@ -94,6 +94,7 @@ def _live_serve(args: argparse.Namespace, settings: Settings) -> int:
             portal_ws_url=settings.data.ws_url,
             exits=settings.exits,
             rpc_api_key=api_key,
+            record_feed=not bool(getattr(args, "no_record_feed", False)),
         )
     except UsageError:
         raise

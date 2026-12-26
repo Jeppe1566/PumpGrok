@@ -215,10 +215,51 @@ def seal_directory(
         raise
 
 
+def _rewrite_durably(path: Path, data: bytes) -> None:
+    """Replace one data file's bytes and persist them before returning."""
+    with path.open("r+b") as stream:
+        stream.seek(0)
+        stream.truncate(0)
+        if data and stream.write(data) != len(data):
+            raise OSError("incomplete feed rewrite")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _bound_jsonl(path: Path, max_bytes: int) -> None:
+    """Keep the newest complete JSONL lines that fit in ``max_bytes``.
+
+    A single line longer than the cap is kept whole: the recorder never
+    splits a frame. The rewrite is durable, matching the append path.
+    """
+    if max_bytes <= 0:
+        raise ValueError("feed_max_bytes must be positive")
+    data = path.read_bytes()
+    if len(data) <= max_bytes:
+        return
+    window = data[-max_bytes:]
+    newline = window.find(b"\n")
+    if newline != -1:
+        kept = window[newline + 1 :]
+    else:
+        last = data.rfind(b"\n", 0, max(0, len(data) - 1))
+        kept = data[last + 1 :] if last != -1 else data
+    if kept != data:
+        _rewrite_durably(path, kept)
+
+
 class LiveRecorder:
     """Append ticks before publication and seal their exact bytes with a manifest."""
 
-    def __init__(self, dataset_dir: Path, *, clock: Clock, dataset_name: str | None = None) -> None:
+    def __init__(
+        self,
+        dataset_dir: Path,
+        *,
+        clock: Clock,
+        dataset_name: str | None = None,
+        record_feed: bool = True,
+        feed_max_bytes: int | None = None,
+    ) -> None:
         self.dataset_dir = dataset_dir
         self.dataset_name = dataset_name
         self.clock = clock
@@ -229,9 +270,29 @@ class LiveRecorder:
         self._failed = False
         self._sealed = False
         self._claimed = False
+        self._record_feed = record_feed
+        self._feed_max_bytes = feed_max_bytes
+        if feed_max_bytes is not None and feed_max_bytes <= 0:
+            raise ValueError("feed_max_bytes must be positive")
         self.recovered_tails: dict[str, int] = {}
         if _is_resumable(dataset_dir):
             self._resume()
+
+    def configure_feed(
+        self, *, record_feed: bool | None = None, feed_max_bytes: int | None = None
+    ) -> None:
+        """Adjust raw-feed recording after construction.
+
+        Live serve builds the recorder inside the composition root, then
+        applies the operator's ``--no-record-feed`` choice or the continuous
+        serve size cap here. ``feed_max_bytes=None`` leaves the current cap.
+        """
+        if record_feed is not None:
+            self._record_feed = record_feed
+        if feed_max_bytes is not None:
+            if feed_max_bytes <= 0:
+                raise ValueError("feed_max_bytes must be positive")
+            self._feed_max_bytes = feed_max_bytes
 
     def _resume(self) -> None:
         """Startup recovery: drop each data file's torn final line, then re-derive its span."""
@@ -316,11 +377,19 @@ class LiveRecorder:
         if not isinstance(payload, dict):
             raise ValueError("payload must be a JSON object")
         FixtureManifest._plain_dataset_name(self.dataset_name or self.dataset_dir.name)
+        if not self._record_feed:
+            return
         line = {"ts": self.clock.now(), "stream": stream, "payload": payload}
         data = (
             json.dumps(line, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n"
         ).encode("utf-8")
         self._persist(FEED_NAME, data)
+        if self._feed_max_bytes is not None:
+            try:
+                _bound_jsonl(self.dataset_dir / FEED_NAME, self._feed_max_bytes)
+            except OSError:
+                self._failed = True
+                raise
 
     def _claim_dataset(self) -> None:
         """Refuse a directory holding foreign entries before this recorder's first write."""
