@@ -3,8 +3,11 @@
 An :class:`Allocation` caps each strategy at its slice of the desk budget:
 slices sum to at most the budget, every spend checks the slice that
 remains, and an over-slice buy is rejected (never clamped, never borrowed
-from another strategy). Money is integer lamports; risk enforcement of
-slices is Phase 17, so this is allocation and attribution only.
+from another strategy). A refused or rejected buy, and a closed position,
+return their reserved lamports through :meth:`release` so a continuous
+paper run can keep trading inside the same slice. Money is integer
+lamports; risk enforcement of slices is Phase 17, so this is allocation
+and attribution only.
 """
 
 from __future__ import annotations
@@ -62,4 +65,25 @@ class Allocation:
             )
         spent = self._spent_lamports.get(strategy_id, 0) + amount_lamports
         self._spent_lamports[strategy_id] = spent
+        return self.available(strategy_id)
+
+    def release(self, strategy_id: str, amount_lamports: int) -> int:
+        """Return reserved lamports to one slice after a refuse, reject, or close.
+
+        Returns the remaining lamports in the slice after the release.
+        Releasing more than the slice currently holds raises, so a double
+        refund cannot inflate the cap.
+        """
+        if isinstance(amount_lamports, bool) or not isinstance(amount_lamports, int):
+            raise ValueError("amount_lamports must be integer lamports")
+        if amount_lamports < 0:
+            raise ValueError("amount_lamports must not be negative")
+        if strategy_id not in self.slices_lamports:
+            raise AllocationError(f"unknown strategy id: {strategy_id!r}")
+        spent = self._spent_lamports.get(strategy_id, 0)
+        if amount_lamports > spent:
+            raise AllocationError(
+                f"over-slice release: {strategy_id!r} returned {amount_lamports} of {spent} spent"
+            )
+        self._spent_lamports[strategy_id] = spent - amount_lamports
         return self.available(strategy_id)

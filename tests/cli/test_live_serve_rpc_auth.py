@@ -35,6 +35,7 @@ def _stub_serve(monkeypatch: pytest.MonkeyPatch, seen: dict[str, Any]) -> None:
         key = kwargs.get("rpc_api_key")
         seen["serve_key"] = "" if key is None else key.get_secret_value()
         seen["serve_endpoint"] = kwargs.get("endpoint")
+        seen["record_feed"] = kwargs.get("record_feed")
         return 0
 
     monkeypatch.setattr(datafeed_transport, "make_read_transport", fake_make)
@@ -94,6 +95,21 @@ def test_keyless_live_serve_still_starts(
     assert code == 0
     assert seen["http_key"] == ""
     assert seen["serve_endpoint"] == _OTHER
+    assert seen["record_feed"] is True
+
+
+def test_no_record_feed_flag_is_passed_to_serve(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PUMPGROK_RPC__ENDPOINTS", f'["{_OTHER}"]')
+    seen: dict[str, Any] = {}
+    _stub_serve(monkeypatch, seen)
+    code = cli_main(["live", "serve", "--rpc", _OTHER, "--once", "--no-record-feed"])
+    assert code == 0
+    assert seen["record_feed"] is False
 
 
 @pytest.mark.parametrize(

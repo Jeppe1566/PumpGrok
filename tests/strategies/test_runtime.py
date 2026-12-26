@@ -150,3 +150,38 @@ def test_step_charges_the_slice_and_raises_on_over_spend() -> None:
     runtime.step(Tick(ts=1.0, mint="MintA", price_lamports=1000))
     with pytest.raises(AllocationError):
         runtime.step(Tick(ts=2.0, mint="MintA", price_lamports=1000))
+
+
+def test_sell_intent_does_not_consume_the_slice() -> None:
+    class _SellOnce(_FixedStrategy):
+        def decide(self, context: StrategyContext) -> Intent | None:
+            if self.ticks_seen != 1:
+                return None
+            return Intent(
+                strategy_id=self._id,
+                side="sell",
+                mint="MintA",
+                size_lamports=self._size,
+                reason="test-sell",
+            )
+
+    allocation = Allocation(10_000, {"momentum_breakout": 100})
+    runtime = StrategyRuntime(
+        Tape(), {"momentum_breakout": _SellOnce("momentum_breakout", 100)}, allocation
+    )
+    intents = runtime.step(Tick(ts=0.0, mint="MintA", price_lamports=1000))
+    assert len(intents) == 1
+    assert intents[0].side == "sell"
+    assert allocation.available("momentum_breakout") == 100
+
+
+def test_released_buy_lets_the_runtime_trade_again_inside_the_slice() -> None:
+    allocation = Allocation(10_000, {"momentum_breakout": 200})
+    runtime = StrategyRuntime(
+        Tape(), {"momentum_breakout": _FixedStrategy("momentum_breakout", 200)}, allocation
+    )
+    runtime.step(Tick(ts=0.0, mint="MintA", price_lamports=1000))
+    assert allocation.available("momentum_breakout") == 0
+    allocation.release("momentum_breakout", 200)
+    runtime.step(Tick(ts=1.0, mint="MintA", price_lamports=1000))
+    assert allocation.available("momentum_breakout") == 0
