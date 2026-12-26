@@ -57,6 +57,14 @@ def test_healthz_reports_the_level_recorded_in_the_operator_ledger(desk_dir: Pat
         operator = LedgerStore(str(PAPER_LEDGER_PATH))
         try:
             operator.append_batch(_human_autonomous_paper())
+            try:
+                from datetime import UTC, datetime  # noqa: PLC0415
+
+                from operator_harness import signed_autonomy  # noqa: PLC0415
+            except ImportError:
+                pass
+            else:
+                signed_autonomy(operator, "autonomous-paper", datetime(2026, 1, 1, tzinfo=UTC))
         finally:
             operator.close()
         assert parts.supervisor.autonomy_level() == "autonomous-paper"
