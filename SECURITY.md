@@ -13,8 +13,10 @@ Key custody: no key material exists in paper mode; nothing to custody.
 The desk never requests, accepts, stores, prints or reasons about seed phrases, private keys or
 recovery phrases. The settings model has no wallet-key field. Startup refuses environment names
 that carry key-like substrings (`PRIVATE_KEY`, `SECRET_KEY`, `SEED`, `MNEMONIC`, `PHANTOM`,
-`WALLET_SECRET`, `KEYPAIR`). The one exception is `PUMPGROK_REPLAY__SEED`, which is a replay
-seed and not key material. Startup also refuses key-bearing URL values and unknown `PUMPGROK_*`
+`WALLET_SECRET`, `KEYPAIR`). Exact-name exceptions are `PUMPGROK_REPLAY__SEED`, which is a replay
+seed and not key material, and the hosting-platform names
+`SAND_BOX_USER_DATA_DRIVE_SEEDED_FROM_SNAPSHOT` and
+`SAND_BOX_USER_DATA_DRIVE_SEED_SNAPSHOT_CREATED_AT_MS`. Startup also refuses key-bearing URL values and unknown `PUMPGROK_*`
 names, and it reports names and locations only, never values.
 
 ## Secrets handling

@@ -129,8 +129,14 @@ FORBIDDEN_SUBSTRINGS = (
     "KEYPAIR",
 )
 
-# The one env name allowed to contain a forbidden substring.
-EXEMPT_ENV_NAMES = frozenset({"PUMPGROK_REPLAY__SEED"})
+# Env names allowed to contain a forbidden substring. Exact names only.
+EXEMPT_ENV_NAMES = frozenset(
+    {
+        "PUMPGROK_REPLAY__SEED",
+        "SAND_BOX_USER_DATA_DRIVE_SEEDED_FROM_SNAPSHOT",
+        "SAND_BOX_USER_DATA_DRIVE_SEED_SNAPSHOT_CREATED_AT_MS",
+    }
+)
 
 # Declared setting paths that must never be set via env: mode flows only
 # through init kwargs (CLI --mode), top-level PUMPGROK_MODE, or TOML.

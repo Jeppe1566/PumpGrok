@@ -44,6 +44,10 @@ All notable changes to PumpGrok are recorded here. The format follows Keep a Cha
 
 ### Changed
 
+- Startup accepts the exact hosting-platform environment names
+  `SAND_BOX_USER_DATA_DRIVE_SEEDED_FROM_SNAPSHOT` and
+  `SAND_BOX_USER_DATA_DRIVE_SEED_SNAPSHOT_CREATED_AT_MS`. Other names that
+  contain `SEED` stay refused, and values are never printed.
 - Daily trade cap and daily-loss halts scope to the UTC calendar day in the
   ledger fold (PRs #190, #191).
 - Paper-only halt exemptions, paper overlay only (live budget unchanged):
