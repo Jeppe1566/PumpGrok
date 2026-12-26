@@ -26,7 +26,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_serializer
 
 EventSource = Literal["paper", "replay", "manual", "live"]
 
@@ -357,6 +357,24 @@ class ApprovalRecorded(_ClosedModel):
     exit_rule_id: str = ""
     raw_message: str = ""
     consumed: StrictBool = False
+    signed_message: str = ""
+    signature: str = ""
+    nonce: str = ""
+    expires_at: str = ""
+
+    @model_serializer(mode="wrap")
+    def _omit_blank_signature(self, handler: Any) -> Any:
+        """Keep unsigned rows byte-identical to ledgers written before signing.
+
+        A blank signature is not an approval. Omitting those columns leaves
+        replay hashes and characterization pins stable; a real signature is stored.
+        """
+        data = handler(self)
+        if isinstance(data, dict):
+            for key in ("signed_message", "signature", "nonce", "expires_at"):
+                if data.get(key) == "":
+                    del data[key]
+        return data
 
 
 class LiveSource(_ClosedModel):

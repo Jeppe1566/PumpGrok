@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
-import hmac
 import json
 import logging
 import os
@@ -17,6 +15,7 @@ from typing import Any
 
 from pumpgrok.cli.codes import EXIT_CONFIG, EXIT_OK
 from pumpgrok.cli.errors import UsageError, _not_implemented, _say
+from pumpgrok.cli.operator_io import accept_signature
 from pumpgrok.cli.validators import (
     _human_by,
     _jsonable,
@@ -30,9 +29,18 @@ from pumpgrok.config.sections.v4 import resolve_wake_mode
 from pumpgrok.config.settings import ConfigError, Settings
 from pumpgrok.core.errors import DataStale, ReplayMissingRecord
 from pumpgrok.core.idempotency import canonical_json
+from pumpgrok.core.operator_authority import (
+    OperatorAuthorityError,
+    canonical_message,
+    load_pin,
+    new_nonce,
+    parse_message,
+    verify_message,
+)
 from pumpgrok.core.units import sol_to_lamports
 from pumpgrok.datafeed import transport as datafeed_transport
 from pumpgrok.doctor import (
+    authority_lines,
     doctor_report,
     event_mode_problems,
     failing_inputs,
@@ -40,6 +48,7 @@ from pumpgrok.doctor import (
     installed_job_findings,
     inventory_json,
 )
+from pumpgrok.ledger import operator_choices as oc
 from pumpgrok.ledger.paths import PAPER_LEDGER_PATH
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.replay.clock import WallClock
@@ -59,11 +68,13 @@ def _doctor_verb(args: argparse.Namespace, settings: Settings) -> int:
         if problems:
             raise ConfigError(problems)
     if not args.json:
-        _say(sys.stdout, *doctor_report(settings, wake_mode=wake_mode))
-        return EXIT_OK
+        lines = doctor_report(settings, wake_mode=wake_mode)
+        _say(sys.stdout, *lines)
+        return EXIT_CONFIG if any(line.startswith("fail  authority") for line in lines) else EXIT_OK
     records = input_inventory(settings, settings.effective_mode)
     _say(sys.stdout, inventory_json(records))
-    return EXIT_CONFIG if failing_inputs(records) else EXIT_OK
+    failed, _lines = authority_lines()
+    return EXIT_CONFIG if failing_inputs(records) or failed else EXIT_OK
 
 
 def _live_serve(args: argparse.Namespace, settings: Settings) -> int:
@@ -119,7 +130,7 @@ def _live_confirm(args: argparse.Namespace, settings: Settings) -> int:
     ``ApprovalRecorded(kind=live_gate)`` to the ledger. Never changes the
     effective mode.
     """
-    by = _human_by(args.by, "live confirm")
+    _human_by(args.by, "live confirm")
     try:
         cap_sol = Decimal(str(args.notional_cap))
     except InvalidOperation as exc:
@@ -138,55 +149,92 @@ def _live_confirm(args: argparse.Namespace, settings: Settings) -> int:
         raise UsageError(f"bad --expires {args.expires!r}: expiry is out of range") from exc
     if expires_utc <= _utc_now():
         raise UsageError(f"bad --expires {args.expires!r}: expiry is in the past")
-    key = os.environ.get("PUMPGROK_CONFIRMATION_KEY", "")
-    if not key:
-        _say(sys.stderr, "live confirm refused: PUMPGROK_CONFIRMATION_KEY is not set")
-        return EXIT_CONFIG
-
-    config_hash = hashlib.sha256(
-        canonical_json(_jsonable(settings.model_dump(mode="json"))).encode("utf-8")
-    ).hexdigest()
-    cap_lamports = sol_to_lamports(cap_sol)
+    signed = _accept_go_live(settings, cap_sol, expires_utc)
+    if isinstance(signed, int):
+        return signed
+    signer, message, signature, config_hash, cap_lamports = signed
     confirmed_at = _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    expires_text = expires_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     body = {
         "ledger_id": _ledger_id_or_none(),
         "config_hash": config_hash,
-        "confirmed_by": by,
+        "confirmed_by": signer,
         "confirmed_at": confirmed_at,
-        "expires_at": expires_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "expires_at": expires_text,
         "notional_cap_lamports": cap_lamports,
         "wallet_allowlist_sha256": hashlib.sha256(b"[]").hexdigest(),
         "statement": (
             "I confirm live trading with the listed wallet and cap. "
             "I have read SECURITY.md and RISK_POLICY.md."
         ),
+        "signed_message": message,
     }
-    signature = hmac.new(
-        key.encode("utf-8"), canonical_json(body).encode("utf-8"), hashlib.sha256
-    ).digest()
     record: dict[str, Any] = dict(body)
-    record["signature"] = base64.b64encode(signature).decode("ascii")
+    record["signature"] = signature
     target = Path.cwd() / "var" / "live_confirmation.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp")
     tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, target)
-    _append_live_approval(by, cap_lamports, record["signature"], settings)
+    _append_live_approval(signer, cap_lamports, signature, settings, message)
     _say(sys.stdout, json.dumps({"confirmation_record": str(target), "config_hash": config_hash}))
     return EXIT_OK
 
 
-def _append_live_approval(by: str, cap_lamports: int, signature: str, settings: Settings) -> None:
+def _accept_go_live(
+    settings: Settings, cap_sol: Decimal, expires_utc: datetime
+) -> tuple[str, str, str, str, int] | int:
+    """Signer, message, signature, config hash and cap, or an exit code."""
+    if load_pin() is None:
+        _say(sys.stderr, "live confirm refused: no operator public key is pinned")
+        return EXIT_CONFIG
+    try:
+        signer = oc.writer_identity()
+    except oc.OperatorChoiceError as exc:
+        _say(sys.stderr, str(exc))
+        return EXIT_CONFIG
+    config_hash = hashlib.sha256(
+        canonical_json(_jsonable(settings.model_dump(mode="json"))).encode("utf-8")
+    ).hexdigest()
+    cap_lamports = sol_to_lamports(cap_sol)
+    expires_text = expires_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        message = canonical_message(
+            "go_live",
+            {
+                "config_hash": config_hash,
+                "notional_cap_lamports": str(cap_lamports),
+                "expires_at": expires_text,
+                "nonce": new_nonce(),
+                "ledger_id": _ledger_id_or_none(),
+                "approved_by": signer,
+            },
+        )
+        signature = accept_signature(message)
+        verify_message(message, signature, now=_utc_now())
+    except (EOFError, OperatorAuthorityError) as exc:
+        _say(sys.stderr, f"live confirm refused: {exc}")
+        return EXIT_CONFIG
+    return signer, message, signature, config_hash, cap_lamports
+
+
+def _append_live_approval(
+    by: str, cap_lamports: int, signature: str, settings: Settings, message: str = ""
+) -> None:
     """Append ApprovalRecorded(kind=live_gate) with the confirmation signature."""
+    fields: dict[str, str] = {}
+    if message:
+        _action, fields = parse_message(message)
     store = LedgerStore(PAPER_LEDGER_PATH)
     try:
         ensure_paper_genesis(store, settings.risk)
         now = _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        nonce = fields.get("nonce", "")
         store.append(
             ts_utc=now,
             source="manual",
             correlation_id="desk",
-            idempotency_key=f"live-confirm-{signature[:16]}",
+            idempotency_key=f"live-confirm-{nonce or signature[:16]}",
             type="ApprovalRecorded",
             payload={
                 "source": "manual",
@@ -197,6 +245,10 @@ def _append_live_approval(by: str, cap_lamports: int, signature: str, settings: 
                 "size_lamports": cap_lamports,
                 "token_units": 0,
                 "raw_message": "live confirm",
+                "signed_message": message,
+                "signature": signature,
+                "nonce": nonce,
+                "expires_at": fields.get("expires_at", ""),
             },
         )
     finally:

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import current_test_operator
 from pumpgrok.cli import EXIT_CONFIG, EXIT_LIVE, EXIT_OK, main, verbs_state
 from pumpgrok.cli import approve as approve_cli
 from pumpgrok.cli.codes import APPROVAL_RE
@@ -50,13 +51,21 @@ def _run(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str,
 
 
 def _terminal(monkeypatch: pytest.MonkeyPatch, typed: str | None = None) -> None:
-    monkeypatch.setattr(approve_cli, "_stdio_is_interactive", lambda: True)
-    if typed is not None:
-        monkeypatch.setattr("builtins.input", lambda: typed)
+    """A pasted signature. ``typed`` other than the real message is a bad signature."""
+
+    def _accept(message: str) -> str:
+        if typed is not None and not typed.startswith("approve"):
+            return "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"
+        return current_test_operator().sign(message)
+
+    monkeypatch.setattr(approve_cli, "accept_signature", _accept)
 
 
 def _no_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(approve_cli, "_stdio_is_interactive", lambda: False)
+    def _accept(_message: str) -> str:
+        raise EOFError("no signature was pasted")
+
+    monkeypatch.setattr(approve_cli, "accept_signature", _accept)
 
 
 def _approvals() -> list[dict]:
@@ -183,14 +192,15 @@ def test_two_reservations_fill_without_sharing_an_id(
 
 def test_captured_stdio_cannot_record_approved_by(
     operator_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The real isatty check refuses pytest's pipes. Agents are in the same position."""
+    """A missing signature records nothing. A captured pipe is not authority."""
+    _no_terminal(monkeypatch)
     ticket_id = _pending(capsys)
     code, out, err = _run(["approve", ticket_id, MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
-    assert "interactive terminal" in err
-    assert "approved_by" in err
+    assert "signature" in err or "pinned" in err
     assert out == ""
     assert _approvals() == []
 
@@ -204,8 +214,7 @@ def test_noninteractive_approve_writes_no_approval(
     _no_terminal(monkeypatch)
     code, out, err = _run(["approve", ticket_id, MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
-    assert "interactive terminal" in err
-    assert "approved_by" in err
+    assert "signature" in err or "pinned" in err
     assert out == ""
     assert _approvals() == []
     assert _key_text() not in err
@@ -217,10 +226,13 @@ def test_approve_without_an_operator_key_is_refused(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    empty = tmp_path / "empty-pin.json"
+    empty.write_text('{"public_key": "", "fingerprint": ""}\n', encoding="utf-8")
+    monkeypatch.setattr("pumpgrok.core.operator_authority.PIN_PATH", empty)
     _terminal(monkeypatch, typed="approve SOL-20260201-001 " + MINT + " 0.2 100")
     code, _out, err = _run(["approve", "SOL-20260201-001", MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
-    assert "unavailable" in err
+    assert "public key" in err
     assert not LEDGER.exists()
 
 
@@ -233,7 +245,7 @@ def test_wrong_confirmation_phrase_writes_nothing(
     _terminal(monkeypatch, typed="yes")
     code, out, err = _run(["approve", ticket_id, MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
-    assert "did not match" in err
+    assert "signature" in err
     assert out == ""
     assert _approvals() == []
 
@@ -266,7 +278,6 @@ def test_self_approval_is_void(
         raise AssertionError("a seat must not be prompted to approve")
 
     monkeypatch.setattr("builtins.input", _prompt_is_a_bug)
-    monkeypatch.setattr(approve_cli, "_stdio_is_interactive", lambda: True)
     code, out, err = _run(["approve", ticket_id, MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
     assert "self-approval is void" in err
@@ -283,7 +294,6 @@ def test_missing_ticket_is_refused(
         raise AssertionError("a missing ticket must not prompt")
 
     monkeypatch.setattr("builtins.input", _prompt_is_a_bug)
-    monkeypatch.setattr(approve_cli, "_stdio_is_interactive", lambda: True)
     code, out, err = _run(["approve", "SOL-20260201-001", MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
     assert json.loads(out)["code"] == "ticket_missing"
@@ -298,7 +308,6 @@ def test_reservation_alone_is_not_an_approvable_ticket(
 ) -> None:
     code, out, _ = _run(["ticket", "next"], capsys)
     ticket_id = json.loads(out)["ticket_id"]
-    monkeypatch.setattr(approve_cli, "_stdio_is_interactive", lambda: True)
     monkeypatch.setattr("builtins.input", lambda: _phrase(ticket_id))
     code, out, _ = _run(["approve", ticket_id, MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
@@ -312,7 +321,6 @@ def test_ticket_not_pending_human_is_refused(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     ticket_id = _pending(capsys, status="PENDING_RISK")
-    monkeypatch.setattr(approve_cli, "_stdio_is_interactive", lambda: True)
     monkeypatch.setattr("builtins.input", lambda: _phrase(ticket_id))
     code, out, _ = _run(["approve", ticket_id, MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
@@ -326,7 +334,6 @@ def test_mint_mismatch_is_refused(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     ticket_id = _pending(capsys, mint=MINT)
-    monkeypatch.setattr(approve_cli, "_stdio_is_interactive", lambda: True)
     monkeypatch.setattr("builtins.input", lambda: _phrase(ticket_id, mint=OTHER_MINT))
     code, out, _ = _run(["approve", ticket_id, OTHER_MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
@@ -357,7 +364,8 @@ def test_operator_records_buy_approval_and_prints_apr_id(
     assert payload["ok"] is True
     assert payload["kind"] == "human_buy"
     assert payload["ticket_id"] == ticket_id
-    assert payload["approved_by"] == oc.operator_label(os.geteuid())
+
+    assert payload["approved_by"] == current_test_operator().label
     assert not payload["approved_by"].removeprefix("human:").startswith("bot-")
     rows = _approvals()
     assert len(rows) == 1
@@ -365,7 +373,9 @@ def test_operator_records_buy_approval_and_prints_apr_id(
     assert body["id"] == payload["approval_id"]
     assert body["kind"] == "human_buy"
     assert body["approved_by"] == payload["approved_by"]
-    assert body["raw_message"] == phrase
+    assert body["signature"]
+    assert ticket_id in body["signed_message"]
+    assert "size_lamports=200000000" in body["signed_message"]
     assert body["consumed"] is False
     assert body["size_lamports"] == 200_000_000
     assert body["max_slippage_bps"] == 100
@@ -392,7 +402,8 @@ def test_changed_size_records_a_new_approval(
         second["approval_id"],
     ]
     assert rows[0]["payload"]["size_lamports"] == 200_000_000
-    assert rows[0]["payload"]["raw_message"] == _phrase(ticket_id, size="0.2")
+    assert "size_lamports=200000000" in rows[0]["payload"]["signed_message"]
+    assert "size_lamports=500000000" in rows[1]["payload"]["signed_message"]
     assert rows[1]["payload"]["size_lamports"] == 500_000_000
 
 
@@ -409,7 +420,7 @@ def test_sell_phrase_records_human_sell(
     payload = json.loads(out)
     assert payload["kind"] == "human_sell"
     assert _approvals()[0]["payload"]["kind"] == "human_sell"
-    assert _approvals()[0]["payload"]["raw_message"] == phrase
+    assert "side=sell" in _approvals()[0]["payload"]["signed_message"]
 
 
 def test_live_mode_records_nothing(
@@ -417,7 +428,6 @@ def test_live_mode_records_nothing(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(approve_cli, "_stdio_is_interactive", lambda: True)
     monkeypatch.setattr("builtins.input", lambda: "should-not-be-read")
     code, out, err = _run(
         ["approve", "SOL-20260201-001", MINT, "0.2", "100", "--mode", "live"], capsys
@@ -440,7 +450,7 @@ def test_phrase_parser_refusal_writes_nothing(
     def _refuse(*_args: object, **_kwargs: object) -> None:
         raise ValueError("bad approval phrase: forced")
 
-    monkeypatch.setattr(approve_cli, "parse_human_phrase", _refuse)
+    monkeypatch.setattr(approve_cli, "canonical_message", _refuse)
     _terminal(monkeypatch, typed=_phrase(ticket_id))
     code, out, _ = _run(["approve", ticket_id, MINT, "0.2", "100"], capsys)
     assert code == EXIT_CONFIG
@@ -520,7 +530,6 @@ def test_module_entrypoint_without_terminal_writes_nothing(tmp_path: Path) -> No
         check=False,
     )
     assert result.returncode == EXIT_CONFIG
-    assert "interactive terminal" in result.stderr
-    assert "approved_by" in result.stderr
+    assert "public key" in result.stderr or "signature" in result.stderr
     assert "apr-" not in result.stdout
     assert not (tmp_path / "var").exists()

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from operator_harness import signed_tool_choice
 from pumpgrok.cli import EXIT_CONFIG, EXIT_OK, main
 from pumpgrok.config import settings as settings_mod
 from pumpgrok.core.manifests import EXPECTED_SEAT_IDS, roster_tool_names
@@ -66,7 +67,7 @@ def _record_paper_authority() -> None:
         ensure_paper_genesis(store, settings_mod.load_settings(mode="paper").risk)
         for seat in EXPECTED_SEAT_IDS:
             for tool in sorted(roster_tool_names(oc.DEFAULT_CONTRACTS_DIR, seat)):
-                oc.record_tool_choice(
+                signed_tool_choice(
                     store,
                     seat=seat,
                     tool=tool,

@@ -5,13 +5,15 @@ Offline only: every helper writes to a temp ledger the test owns.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from operator_harness import signed_autonomy
 from pumpgrok.backtest.harness import HarnessResult
 from pumpgrok.backtest.metrics import MetricsReport
 from pumpgrok.ledger.active_set import record_active_set
-from pumpgrok.ledger.autonomy import autonomy_rows, read_autonomy
+from pumpgrok.ledger.autonomy import read_autonomy
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.ledger.ticket_refs import append_with_ticket_ref
 from pumpgrok.promotion.stages import advance_stage, paper_window
@@ -70,18 +72,11 @@ def ulid(n: int) -> str:
 
 
 def ensure_autonomous(store: LedgerStore) -> None:
-    """Record the autonomous-paper level once, the level the gate requires."""
-    if read_autonomy(store) != "autonomous-paper":
-        store.append_batch(
-            autonomy_rows(
-                "autonomous-paper",
-                HUMAN,
-                previous="",
-                ts_utc=OPENED_AT,
-                source="paper",
-                correlation_id=CORR,
-            )
-        )
+    """Record a signed autonomous-paper level, the level the gate requires."""
+    if read_autonomy(store) == "autonomous-paper":
+        return
+    moment = datetime.strptime(OPENED_AT[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
+    signed_autonomy(store, "autonomous-paper", moment)
 
 
 def activate(

@@ -12,18 +12,20 @@ holdout and paper boundary are faked, as in tests/upgrade/test_scheduled_promoti
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from operator_harness import signed_autonomy
 from pumpgrok.backtest.harness import HarnessResult
 from pumpgrok.backtest.metrics import MetricsReport
 from pumpgrok.cli import promotion
 from pumpgrok.config.settings import FilterSettings
 from pumpgrok.ledger.active_set import ACTIVE_SET_KEY, read_active_set
-from pumpgrok.ledger.autonomy import autonomy_rows, read_autonomy
+from pumpgrok.ledger.autonomy import read_autonomy
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.replay.clock import FixtureClock, format_ts_utc
 from pumpgrok.supervisor.scheduler import build_serve_replay
@@ -62,17 +64,8 @@ def _report() -> MetricsReport:
 
 
 def _human_level(store: LedgerStore, policy: str) -> None:
-    """A level a human recorded through the same rows `state autonomy` writes."""
-    store.append_batch(
-        autonomy_rows(
-            policy,
-            "human:OPERATOR",
-            previous="",
-            ts_utc="2026-01-01T00:00:00Z",
-            source="paper",
-            correlation_id="human-only-test",
-        )
-    )
+    """A level a human recorded through a signed autonomy grant."""
+    signed_autonomy(store, policy, datetime(2026, 1, 1, tzinfo=UTC))
     assert read_autonomy(store) == policy
 
 

@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import seed_roster_grants
 from pumpgrok.cli import main
 from pumpgrok.config.settings import FilterSettings, load_settings
-from pumpgrok.core.manifests import EXPECTED_SEAT_IDS, roster_tool_names
 from pumpgrok.ledger import operator_choices as oc
 from pumpgrok.ledger.paths import PAPER_LEDGER_PATH
 from pumpgrok.ledger.store import LedgerStore
@@ -46,16 +46,8 @@ def _record_complete_authority() -> None:
     store = LedgerStore(PAPER_LEDGER_PATH)
     try:
         ensure_paper_genesis(store, load_settings(mode="paper").risk)
-        for seat in EXPECTED_SEAT_IDS:
-            for tool in sorted(roster_tool_names(oc.DEFAULT_CONTRACTS_DIR, seat)):
-                oc.record_tool_choice(
-                    store,
-                    seat=seat,
-                    tool=tool,
-                    decision="allow",
-                    now=AUTHORITY_AT,
-                    operator_dir=oc.OPERATOR_DIR,
-                )
+
+        seed_roster_grants(store, AUTHORITY_AT, operator_dir=oc.OPERATOR_DIR)
     finally:
         store.close()
 

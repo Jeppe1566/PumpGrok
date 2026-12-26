@@ -20,6 +20,7 @@ import httpx
 import pytest
 
 from execution.replay_support import replay_authority, tick
+from operator_harness import sign_clear
 from pumpgrok.core.adapter import OrderRequest
 from pumpgrok.core.approvals import ApprovalRecord
 from pumpgrok.core.ids import IdFactory
@@ -159,12 +160,17 @@ def _position(store: LedgerStore, clock: FixtureClock, units: int) -> None:
 
 
 def _human_clear(clock: FixtureClock, ids: IdFactory) -> ApprovalRecord:
-    return ApprovalRecord(
-        id=f"apr-{ids.ulid()}",
-        kind="killswitch_clear",
-        approved_by="human:alice",
-        raw_message="all clear",
-        at=datetime.fromtimestamp(clock.now(), UTC),
+
+    return sign_clear(
+        ApprovalRecord(
+            id=f"apr-{ids.ulid()}",
+            kind="killswitch_clear",
+            approved_by="human:alice",
+            raw_message="all clear",
+            at=datetime.fromtimestamp(clock.now(), UTC),
+        ),
+        "all clear",
+        action="killswitch_clear",
     )
 
 

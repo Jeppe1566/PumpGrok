@@ -9,14 +9,15 @@ network.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 
+from operator_harness import signed_autonomy
 from pumpgrok.backtest.harness import HarnessResult
 from pumpgrok.backtest.metrics import MetricsReport
 from pumpgrok.ledger.active_set import ACTIVE_SET_KEY, read_active_set, record_active_set
-from pumpgrok.ledger.autonomy import autonomy_rows
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.upgrade.bounds import load_bounds
 from pumpgrok.upgrade.escalate import ESCALATION_KIND, ESCALATION_SEAT, escalate_candidate
@@ -61,16 +62,7 @@ def _search(params: ParamSet, **overrides) -> HarnessResult:
 def _autonomous_store(tmp_path) -> LedgerStore:
     """A temp ledger holding an active set and the autonomous-paper level."""
     store = LedgerStore(str(tmp_path / "ledger.sqlite"))
-    store.append_batch(
-        autonomy_rows(
-            "autonomous-paper",
-            "human:UPGRADE-TEST",
-            previous="",
-            ts_utc="2026-01-01T00:00:00Z",
-            source="paper",
-            correlation_id="upgrade-escalation-test",
-        )
-    )
+    signed_autonomy(store, "autonomous-paper", datetime(2026, 1, 1, tzinfo=UTC))
     record_active_set(
         store,
         IN_BOUNDS,

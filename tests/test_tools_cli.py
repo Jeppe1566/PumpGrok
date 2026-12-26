@@ -423,12 +423,10 @@ class TestOperatorVerbs:
         )
         assert code == 0
         payload = json.loads(out)
-        assert payload == {
-            "ok": True,
-            "killswitch": "cleared",
-            "by": "human:op",
-            "reason": "03-07 red",
-        }
+        assert payload["ok"] is True
+        assert payload["killswitch"] == "cleared"
+        assert payload["reason"] == "03-07 red"
+        assert str(payload["by"]).startswith("human:SHA256:")
         assert (tmp_path / "var" / "ledger.sqlite").is_file()
         store = LedgerStore(str(tmp_path / "var" / "ledger.sqlite"))
         try:
@@ -438,7 +436,7 @@ class TestOperatorVerbs:
         finally:
             store.close()
         assert "KillSwitchCleared" in kinds
-        assert cleared[0]["payload"]["cleared_by"] == "human:op"
+        assert cleared[0]["payload"]["cleared_by"] == payload["by"]
         recorded = [event for event in events if event["type"] == "ApprovalRecorded"]
         assert {event["payload"]["kind"] for event in recorded} == {"killswitch_clear"}
         assert all(event["payload"]["consumed"] is True for event in recorded)
@@ -527,7 +525,11 @@ class TestOperatorVerbs:
             ["state", "halt", "--clear", "--by", "human:op", "--reason", "r", "--seat", "desk"],
         )
         assert code == 0
-        assert json.loads(out) == {"ok": True, "halt": "cleared", "by": "human:op", "reason": "r"}
+        body = json.loads(out)
+        assert body["ok"] is True
+        assert body["halt"] == "cleared"
+        assert body["reason"] == "r"
+        assert str(body["by"]).startswith("human:SHA256:")
         store = LedgerStore(str(tmp_path / "var" / "ledger.sqlite"))
         try:
             events = store.read(limit=10000)
@@ -548,18 +550,32 @@ class TestOperatorVerbs:
         )
         assert code == 0
         payload = json.loads(out)
-        assert payload == {
-            "ok": True,
-            "autonomy": "manual-ticket",
-            "previous": "manual-ticket",
-            "by": "human:op",
-        }
+        assert payload["ok"] is True
+        assert payload["autonomy"] == "manual-ticket"
+        assert payload["previous"] == "manual-ticket"
+        assert str(payload["by"]).startswith("human:SHA256:")
         store = LedgerStore(str(tmp_path / "var" / "ledger.sqlite"))
         try:
             kinds = [event["type"] for event in store.read(limit=10000)]
         finally:
             store.close()
         assert "ConfigChanged" in kinds
+
+    def test_state_autonomy_refuses_a_missing_signature(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _no_signature(_message: str) -> str:
+            raise EOFError("no signature was pasted")
+
+        monkeypatch.setattr("pumpgrok.cli.verbs_state.accept_signature", _no_signature)
+        code, out, err = self._run(
+            tmp_path,
+            monkeypatch,
+            ["state", "autonomy", "autonomous-paper", "--by", "human:op", "--seat", "desk"],
+        )
+        assert code != 0
+        assert "signature" in err
+        assert out == ""
 
     def test_state_resume_records_resume_note(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

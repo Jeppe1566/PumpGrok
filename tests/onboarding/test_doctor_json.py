@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import signed_rpc_choice, signed_tool_choice
 from pumpgrok.cli.codes import EXIT_CONFIG, EXIT_OK
 from pumpgrok.cli.dispatch import main
 from pumpgrok.cli.parsing import build_parser
@@ -75,7 +76,7 @@ def _record_complete_real_authority() -> None:
     oc.init_key(oc.OPERATOR_DIR)
     store = LedgerStore(PAPER_LEDGER_PATH)
     try:
-        oc.record_rpc_choice(
+        signed_rpc_choice(
             store,
             url=DEFAULT_RPC,
             configured_urls=[DEFAULT_RPC],
@@ -84,7 +85,7 @@ def _record_complete_real_authority() -> None:
         )
         for seat in EXPECTED_SEAT_IDS:
             for tool in sorted(roster_tool_names(oc.DEFAULT_CONTRACTS_DIR, seat)):
-                oc.record_tool_choice(
+                signed_tool_choice(
                     store,
                     seat=seat,
                     tool=tool,
