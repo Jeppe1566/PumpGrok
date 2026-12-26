@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
 
+from pydantic import SecretStr
+
 from pumpgrok.config.sections.engine import ExitsSettings
 from pumpgrok.core.adapter import ExitRuleReason, OrderRequest, Side
 from pumpgrok.core.errors import OrderRejectedError, OrderUnknownError
@@ -94,6 +96,26 @@ def _serve_strategy_params(budget: RiskBudget) -> dict[str, dict[str, Any]]:
 
 
 _SERVE_CORRELATION_ID = "live-serve"
+
+
+def _serve_session_factory(
+    *,
+    endpoint: str,
+    clock: Clock,
+    rpc_api_key: SecretStr | None,
+    session_factory: Callable[[str], feed_transport.WebsocketSession] | None,
+) -> Callable[[str], feed_transport.WebsocketSession]:
+    """Injected factory, or the default that attaches the RPC key only on the RPC host."""
+    if session_factory is not None:
+        return session_factory
+    rpc_key = rpc_api_key if rpc_api_key is not None else SecretStr("")
+
+    def _default_session(url: str) -> feed_transport.WebsocketSession:
+        # PumpPortal is a different host, so it never receives the key.
+        key = rpc_key if feed_transport.same_rpc_host(url, endpoint) else SecretStr("")
+        return feed_transport.WebsocketSession(url, clock=clock, api_key=key)
+
+    return _default_session
 
 
 def _operator_autonomy(
@@ -836,6 +858,7 @@ async def _serve(
     session_factory: Callable[[str], feed_transport.WebsocketSession] | None = None,
     operator_ledger_path: Path = PAPER_LEDGER_PATH,
     exits: ExitsSettings | None = None,
+    rpc_api_key: SecretStr | None = None,
 ) -> None:
     """Serve the live-data paper desk: subscribe on the sockets, then pump them.
 
@@ -858,10 +881,11 @@ async def _serve(
     machinery, composed over live curves instead of fixture curves.
     """
     portal_url = portal_ws_url if portal_ws_url is not None else _ws_url(endpoint)
-    factory = (
-        session_factory
-        if session_factory is not None
-        else lambda url: feed_transport.WebsocketSession(url, clock=clock)
+    factory = _serve_session_factory(
+        endpoint=endpoint,
+        clock=clock,
+        rpc_api_key=rpc_api_key,
+        session_factory=session_factory,
     )
     routed = feed_transport.RoutedReadTransport(
         http=transport,
@@ -1067,6 +1091,7 @@ def serve_once(
     session_factory: Callable[[str], feed_transport.WebsocketSession] | None = None,
     operator_ledger_path: Path = PAPER_LEDGER_PATH,
     exits: ExitsSettings | None = None,
+    rpc_api_key: SecretStr | None = None,
 ) -> int:
     """Build the live-data paper root, subscribe on the sockets and pump live frames.
 
@@ -1097,6 +1122,7 @@ def serve_once(
             session_factory=session_factory,
             operator_ledger_path=operator_ledger_path,
             exits=exits,
+            rpc_api_key=rpc_api_key,
         )
     )
     return 0

@@ -65,7 +65,10 @@ class _FakeAsyncClient:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def post(self, url: str, json: dict[str, object]) -> _FakeResponse:
+    async def post(
+        self, url: str, json: dict[str, object], headers: dict[str, str] | None = None
+    ) -> _FakeResponse:
+        del headers
         return _FakeResponse()
 
 

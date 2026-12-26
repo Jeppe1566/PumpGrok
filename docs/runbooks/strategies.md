@@ -85,6 +85,18 @@ These verbs run on the paper path and never move funds. Live mode refuses `run -
 - `uv run pumpgrok replay trim --dataset NAME --max-events N --keep-mints-with-fills` trims a dataset. `--keep-mints-with-fills` is required and is the only keep rule; `--max-events N` keeps the last N kept events.
 - `uv run pumpgrok replay rebuild-ticks --dataset NAME` rebuilds ticks from a recording.
 - `uv run pumpgrok replay import --dataset NAME` writes an imported dataset under NAME.
-- `uv run pumpgrok live serve --rpc ENDPOINT [--once]` serves the live-data paper root. `--rpc` is required and has no default (owner decision 4). `--once` runs one paper cycle and exits.
+- `uv run pumpgrok live serve --rpc ENDPOINT [--once]` serves the live-data paper root. `--rpc` is required and has no default (owner decision 4). `--once` runs one paper cycle and exits. `--rpc` is a keyless URL: a value with userinfo or a query string is refused, and the refusal does not echo the value.
+- Paid RPC (Helius) start, paper only. Put the key in the environment, never on the command line. `--rpc` host must match a host in `rpc.endpoints` (paper overlay: `https://mainnet.helius-rpc.com`). The process then sends `PUMPGROK_RPC__API_KEY` as the `x-api-key` header on HTTP reads and on the logs websocket:
+
+```bash
+# PUMPGROK_RPC__API_KEY is already set in the environment; do not pass it as a flag.
+uv run pumpgrok live serve --rpc https://mainnet.helius-rpc.com
+```
+
+A keyless public endpoint keeps working with the same command and no key:
+
+```bash
+uv run pumpgrok live serve --rpc https://api.mainnet-beta.solana.com
+```
 
 Scheduled backtests publish their verdict as a JournalNote with NoteKind verdict (`src/pumpgrok/backtest/scheduler.py`). No event kind was added (owner decision 6).
