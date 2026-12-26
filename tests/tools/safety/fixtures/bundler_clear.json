@@ -1,0 +1,13 @@
+{
+  "supply": "1000000000000",
+  "slot": 40,
+  "transactions": [
+    {
+      "signature": "sigCreate",
+      "keys": ["CREATOR", "MINT", "CURVE"],
+      "create": true,
+      "pre": {},
+      "post": {}
+    }
+  ]
+}

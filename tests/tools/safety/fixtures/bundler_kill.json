@@ -1,0 +1,24 @@
+{
+  "supply": "1000000000000",
+  "slot": 40,
+  "transactions": [
+    {
+      "signature": "sigCreate",
+      "keys": ["CREATOR", "MINT", "CURVE"],
+      "create": true,
+      "pre": {},
+      "post": {}
+    },
+    {
+      "signature": "sigBundle",
+      "keys": ["CREATOR", "MINT", "CURVE", "BUYER_A", "BUYER_B"],
+      "close": {"destination": "BUYER_A", "owner": "CREATOR"},
+      "pre": {"CURVE": "1000000000000"},
+      "post": {
+        "CURVE": "980000000000",
+        "BUYER_A": "10000000000",
+        "BUYER_B": "10000000000"
+      }
+    }
+  ]
+}

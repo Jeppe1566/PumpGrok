@@ -1,0 +1,58 @@
+{
+  "task_id": "bundler-cluster-check",
+  "bot": "bot-05-rug",
+  "branch": "bot-05-rug/bundler-cluster-check",
+  "approved_by": "",
+  "status": "Draft. Approval left blank for Jeppe.",
+  "commands": [
+    {
+      "cmd": "uv run ruff check .",
+      "exit_code": 0,
+      "output_tail": "All checks passed!"
+    },
+    {
+      "cmd": "uv run ruff format --check .",
+      "exit_code": 0,
+      "output_tail": "1626 files already formatted"
+    },
+    {
+      "cmd": "uv run mypy src/",
+      "exit_code": 0,
+      "output_tail": "Success: no issues found in 359 source files"
+    },
+    {
+      "cmd": "uv run pytest -q tests/tools/safety tests/tools/onchain/test_funder_trace.py tests/tools/onchain/test_launch_edges.py tests/tools/onchain/test_rpc.py --tb=no",
+      "exit_code": 0,
+      "output_tail": "exit 0"
+    },
+    {
+      "cmd": "./scripts/check.sh",
+      "exit_code": 0,
+      "output_tail": "PumpGrok repository structure looks healthy."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "bundler_cluster reads the mint launch window and is fail-closed on the safety report: blind and fail recommend KILL, and warn caps a CLEAR score at CONDITIONAL.",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "The multi-hop funder trace is a separate function and score_report does not call it.",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "mypy on src/ reported no issues.",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "ruff check reported no issues.",
+      "evidence_command_index": 0
+    }
+  ],
+  "unverified": [
+    "tests/safety/test_blind_advisory.py is owned by bot-02-risk. On this branch its mock still raises on getTransaction, so five tests fail. The stacked risk PR updates that mock. This branch does not edit the file.",
+    "make audit was not run.",
+    "approved_by is blank for Jeppe. No live RPC call was made."
+  ],
+  "rollback_plan": "Revert this branch with git revert. The change is source and tests only; ledger rows and operator data stay put. Recovery is a revert commit."
+}

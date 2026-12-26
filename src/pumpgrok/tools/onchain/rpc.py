@@ -37,12 +37,38 @@ class RpcError(RuntimeError):
     """Redacted RPC failure: method plus endpoint count, never URLs or keys."""
 
 
+class RpcOutcome:
+    """One JSON-RPC body. ``error_code`` is set when the node returned an error object.
+
+    The numeric code is kept and the message is dropped: node messages can echo
+    the request, and the request can carry an account address the caller already
+    has. Transport failures still raise :class:`RpcError` and name no URL.
+    """
+
+    __slots__ = ("error_code", "result")
+
+    def __init__(self, result: Any, error_code: int | None = None) -> None:
+        self.result = result
+        self.error_code = error_code
+
+
 class _Failover(Exception):
     """Internal: an RPC-level error on this endpoint; try the next one."""
 
 
 class _BadBody(Exception):
     """Internal: an endpoint returned malformed JSON; try the next one."""
+
+
+def _error_code(data: dict[str, Any]) -> int | None:
+    """Numeric JSON-RPC code, or None when the error object has no integer code."""
+    err = data.get("error")
+    if not isinstance(err, dict):
+        return None
+    code = err.get("code")
+    if isinstance(code, bool) or not isinstance(code, int):
+        return None
+    return code
 
 
 def _retriable_rpc_error(exc: BaseException) -> bool:
@@ -147,6 +173,57 @@ class RpcClient:
         if isinstance(data, dict):
             return data.get("result")
         return data
+
+    async def _post_outcome(self, endpoint: str, method: str, params: list[Any]) -> RpcOutcome:
+        """POST once and keep a JSON-RPC error code instead of treating it as transport failure."""
+        resp = await self._client.post(
+            endpoint,
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+            headers=self._headers(),
+            timeout=self._timeout_seconds,
+        )
+        resp.raise_for_status()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise _BadBody(f"rpc bad body method={method}") from exc
+        if isinstance(data, dict) and "error" in data:
+            return RpcOutcome(result=None, error_code=_error_code(data))
+        if isinstance(data, dict):
+            return RpcOutcome(result=data.get("result"))
+        return RpcOutcome(result=data)
+
+    async def _retry_outcome(self, endpoint: str, method: str, params: list[Any]) -> RpcOutcome:
+        async for attempt in AsyncRetrying(
+            sleep=self._clock.sleep,
+            wait=_SeededWait(self._rng, base=self._retry.base_s, cap=self._retry.max_s),
+            stop=stop_after_attempt(self._retry.attempts),
+            retry=retry_if_exception(_retriable_rpc_error),
+            reraise=True,
+        ):
+            with attempt:
+                return await self._post_outcome(endpoint, method, params)
+        raise RpcError(f"rpc failed method={method} endpoints={self.endpoint_count}")
+
+    async def call_outcome(self, method: str, params: list[Any]) -> RpcOutcome:
+        """Like :meth:`call`, but a JSON-RPC error returns its numeric code.
+
+        Timeouts, HTTP 5xx and 429 still retry, then fail over. A node error
+        object is returned from the first endpoint that produced one, so a
+        skipped slot (a chain fact) is not retried as a dead endpoint. The
+        error message is discarded.
+        """
+        bad_bodies = 0
+        for endpoint in self._endpoints:
+            try:
+                return await self._retry_outcome(endpoint, method, params)
+            except _BadBody:
+                bad_bodies += 1
+            except (httpx.HTTPError, RetryError):
+                continue
+        if bad_bodies == len(self._endpoints):
+            raise DataStale(f"rpc bad body method={method} endpoints={len(self._endpoints)}")
+        raise RpcError(f"rpc failed method={method} endpoints={len(self._endpoints)}") from None
 
     async def call(self, method: str, params: list[Any]) -> Any:
         """POST ``method`` to each endpoint in order; first success wins.
