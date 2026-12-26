@@ -167,6 +167,35 @@ def _journal_serve_refusal(store: LedgerStore, clock: Clock, intent: Intent, rea
     )
 
 
+def _journal_serve_unknown(store: LedgerStore, clock: Clock, intent: Intent, reason: str) -> None:
+    """Record an unresolved buy outcome; the slice stays reserved."""
+    _append_serve_note(
+        store,
+        clock,
+        (
+            f"serve-unknown|{intent.strategy_id}|{intent.mint}|{intent.side}|"
+            f"{intent.size_lamports}|{clock.now()}"
+        ),
+        (
+            f"intent UNKNOWN {intent.strategy_id} {intent.side} "
+            f"{intent.mint} {intent.size_lamports}: {reason}"
+        ),
+    )
+
+
+#: Reject reasons whose fill fate is unresolved. The buy slice stays reserved.
+_UNRESOLVED_REJECT_REASONS = frozenset({"in_flight", "confirmation_timeout"})
+
+
+def _proven_non_fill(exc: BaseException) -> bool:
+    """True only for a definite reject that never left an open or unknown order."""
+    if isinstance(exc, OrderUnknownError):
+        return False
+    if not isinstance(exc, OrderRejectedError):
+        return False
+    return exc.reason not in _UNRESOLVED_REJECT_REASONS
+
+
 class _LiveCurveSource:
     """The exit rules' curve source over the root's live price source.
 
@@ -427,9 +456,13 @@ async def _route_intents(
 ) -> None:
     """Route each intent through the desk's router as the buy seat; never raise.
 
-    A buy that the runtime reserved is released when the router refuses it
-    or placement fails. A placed buy stays reserved until its ticket leaves
-    the open-position set.
+    A buy that the runtime reserved is released only on a proven non-fill:
+    the router returns ``refused``, or placement raises ``OrderRejectedError``
+    whose reason is not ``in_flight`` or ``confirmation_timeout``. An
+    ``OrderUnknownError``, an ``in_flight`` reject, or any unexpected
+    exception leaves the reservation in place for reconciliation and is
+    journaled as ``UNKNOWN``. A placed buy stays reserved until its ticket
+    leaves the open-position set.
     """
     held = held_buys if held_buys is not None else {}
     for intent in intents:
@@ -440,14 +473,25 @@ async def _route_intents(
             # the seat runtime binds it around the exec.place tool.
             with bind_calling_seat(BUY_SEAT):
                 result = await desk.router.route(intent)
-        except Exception as exc:  # a failed placement is a recorded refusal
-            _release_buy_slice(desk, intent)
-            _journal_serve_refusal(desk.store, desk.clock, intent, f"place failed: {exc}")
+        except Exception as exc:  # never raise out of the serve drive
+            if intent.side == "buy" and _proven_non_fill(exc):
+                _release_buy_slice(desk, intent)
+                _journal_serve_refusal(desk.store, desk.clock, intent, f"place rejected: {exc}")
+            else:
+                _journal_serve_unknown(desk.store, desk.clock, intent, str(exc))
             continue
         if intent.side != "buy":
             continue
-        if result.status != "placed" or result.ticket_id is None:
+        if result.status == "refused":
             _release_buy_slice(desk, intent)
+            continue
+        if result.status != "placed" or result.ticket_id is None:
+            _journal_serve_unknown(
+                desk.store,
+                desk.clock,
+                intent,
+                f"route status {result.status!r} ticket {result.ticket_id!r}",
+            )
             continue
         held[result.ticket_id] = (intent.strategy_id, intent.size_lamports)
 
