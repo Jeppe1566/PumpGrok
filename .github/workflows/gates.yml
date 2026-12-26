@@ -81,26 +81,31 @@ jobs:
         run: python3 -P ci/gates/check_ownership.py --validate-manifest
 
       - name: G-1 — Path ownership
+        # github.base_ref is the stack root when the workflow filter is branches: [main].
+        # The ownership diff uses the immediate base, so a stacked seat is not blamed for
+        # files its parent already owns. Trusted overlays above stay on github.base_ref.
         env:
           BOT: ${{ steps.bot.outputs.bot }}
-          BASE_REF: ${{ github.base_ref || 'main' }}
+          DIFF_REF: ${{ github.event.pull_request.base.ref || github.base_ref || 'main' }}
         run: |
+          git fetch --no-tags origin "+refs/heads/$DIFF_REF:refs/remotes/origin/$DIFF_REF"
           python3 -P ci/gates/check_ownership.py \
             --bot "$BOT" \
-            --base "origin/$BASE_REF"
+            --base "origin/$DIFF_REF"
 
       - name: Locate the verification receipt
         id: receipt
         env:
           BOT: ${{ steps.bot.outputs.bot }}
-          BASE_REF: ${{ github.base_ref || 'main' }}
+          DIFF_REF: ${{ github.event.pull_request.base.ref || github.base_ref || 'main' }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           # The receipt must be the one THIS change adds, not whichever filename sorts first in
           # the seat's directory. One change may add several receipts (a rebase replays earlier
           # ones); exactly one must name this branch, otherwise the build stops rather than guess.
+          git fetch --no-tags origin "+refs/heads/$DIFF_REF:refs/remotes/origin/$DIFF_REF"
           git diff --name-only --diff-filter=d \
-            "origin/$BASE_REF...HEAD" -- ".receipts/$BOT" \
+            "origin/$DIFF_REF...HEAD" -- ".receipts/$BOT" \
             | grep -E '\.json$' > receipts.txt || true
           python3 - <<'SELECT' > receipt.path
           import json, os, sys
@@ -152,23 +157,26 @@ jobs:
 
       - name: G-3 — Committed secrets
         env:
-          BASE_REF: ${{ github.base_ref || 'main' }}
-        run: python3 -P ci/gates/check_secrets.py --base "origin/$BASE_REF"
+          DIFF_REF: ${{ github.event.pull_request.base.ref || github.base_ref || 'main' }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/$DIFF_REF:refs/remotes/origin/$DIFF_REF"
+          python3 -P ci/gates/check_secrets.py --base "origin/$DIFF_REF"
 
       - name: G-4 — Contract-first changes
         env:
-          BASE_REF: ${{ github.base_ref || 'main' }}
+          DIFF_REF: ${{ github.event.pull_request.base.ref || github.base_ref || 'main' }}
         run: |
           # The change document must be the one THIS change adds; an older valid document
           # would otherwise clear a breaking change it never described.
+          git fetch --no-tags origin "+refs/heads/$DIFF_REF:refs/remotes/origin/$DIFF_REF"
           CHANGE=$(git diff --name-only --diff-filter=d \
-            "origin/$BASE_REF...HEAD" -- contracts/changes \
+            "origin/$DIFF_REF...HEAD" -- contracts/changes \
             | grep -E '\.ya?ml$' | head -n1 || true)
           if [[ -n "$CHANGE" ]]; then
             python3 -P ci/gates/check_contracts.py \
-              --base "origin/$BASE_REF" --change "$CHANGE"
+              --base "origin/$DIFF_REF" --change "$CHANGE"
           else
-            python3 -P ci/gates/check_contracts.py --base "origin/$BASE_REF"
+            python3 -P ci/gates/check_contracts.py --base "origin/$DIFF_REF"
           fi
 
       - name: G-5/G-6 — Rollback and destructive operations

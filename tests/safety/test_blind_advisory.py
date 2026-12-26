@@ -19,9 +19,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "safety"))
 
 import httpx
 import pytest
+from launch_doubles import MINT as LAUNCH_MINT
+from launch_doubles import clean_launch_response
 
 from pumpgrok.core.bot import BotManifest, ToolGrant
 from pumpgrok.core.ids import CorrelationId, IdFactory, bind_correlation
@@ -111,9 +114,12 @@ def _handler(
             }
         elif method == "getTokenSupply":
             result = {"context": {"slot": 9}, "value": {"amount": "1000000000000", "decimals": 6}}
-        elif method == "getSignaturesForAddress":
+        elif method == "getSignaturesForAddress" and params[0] != LAUNCH_MINT:
             result = [{"signature": "d1", "slot": 1, "blockTime": _NOW - 100}]
         else:
+            launch = clean_launch_response(method, params)
+            if launch is not None:
+                return launch
             raise AssertionError(f"unexpected method {method}")
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
 

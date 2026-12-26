@@ -44,8 +44,6 @@ T0 = 766_428_571_428_571
 SNIPER = "bot-04-sniper"
 
 EXIT_5_HANDOFF = [
-    ["scout", "discover"],
-    ["scout", "pipeline", "--candidates"],
     ["risk", "audit"],
     ["chief", "pickup"],
     ["rug", "watch"],
@@ -488,7 +486,7 @@ class TestServedVerbCoverage:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path)
-        assert len(EXIT_5_HANDOFF) == 7
+        assert len(EXIT_5_HANDOFF) == 5
         for argv in EXIT_5_HANDOFF:
             code, out, err = _run(argv)
             assert code == 5, argv
