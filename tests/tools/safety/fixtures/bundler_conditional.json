@@ -1,0 +1,27 @@
+{
+  "supply": "1000000000000",
+  "slot": 40,
+  "transactions": [
+    {
+      "signature": "sigCreate",
+      "keys": ["CREATOR", "MINT", "CURVE"],
+      "create": true,
+      "pre": {},
+      "post": {}
+    },
+    {
+      "signature": "sigBuyA",
+      "keys": ["BUYER_A", "MINT", "CURVE", "JITO"],
+      "jito": true,
+      "pre": {"CURVE": "1000000000000"},
+      "post": {"CURVE": "970000000000", "BUYER_A": "30000000000"}
+    },
+    {
+      "signature": "sigBuyB",
+      "keys": ["BUYER_B", "MINT", "CURVE", "JITO"],
+      "jito": true,
+      "pre": {"CURVE": "970000000000"},
+      "post": {"CURVE": "940000000000", "BUYER_B": "30000000000"}
+    }
+  ]
+}

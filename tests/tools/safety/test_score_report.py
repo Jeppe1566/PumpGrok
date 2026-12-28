@@ -16,8 +16,11 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import httpx
+from launch_doubles import MINT as LAUNCH_MINT
+from launch_doubles import clean_launch_response
 from pydantic import ValidationError
 
 from pumpgrok.core.bot import BotManifest, ToolGrant
@@ -104,9 +107,12 @@ def _handler(*, freeze_live: bool, supply: str, holders_ok: bool):
             }
         elif method == "getTokenSupply":
             result = {"context": {"slot": 9}, "value": {"amount": supply, "decimals": 6}}
-        elif method == "getSignaturesForAddress":
+        elif method == "getSignaturesForAddress" and params[0] != LAUNCH_MINT:
             result = [{"signature": "d1", "slot": 1, "blockTime": _NOW - 100}]
         else:
+            launch = clean_launch_response(method, params)
+            if launch is not None:
+                return launch
             raise AssertionError(f"unexpected method {method}")
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
 
@@ -161,7 +167,9 @@ async def test_clear_report_on_clean_data() -> None:
     assert out.score == 100
     assert out.verdict_recommendation == "CLEAR"
     assert out.hard_veto is False
-    assert out.blind_checks == ["transfer_tax", "honeypot", "bundler_cluster"]
+    assert out.blind_checks == ["transfer_tax", "honeypot"]
+    statuses = {c.id: c.status for c in out.checks}
+    assert statuses["bundler_cluster"] == "pass"
     assert out.meta.source == "solana_rpc"
     assert out.meta.freshness_s == 0.0
     assert out.thresholds_used["kill_below_score"] == 40.0

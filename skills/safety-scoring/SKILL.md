@@ -31,7 +31,7 @@ any check blind -> marked blind, routed to RISK; never treated as pass
 
 ## L2 - Method
 
-1. S1 - Run the report: call `safety.score_report` for the candidate mint. Read every per-check outcome plus its reason; the top-line score never overrides a failing check.
+1. S1 - Run the report: call `safety.score_report` for the candidate mint. Read every per-check outcome plus its reason; the top-line score never overrides a failing check. `bundler_cluster` is required. Blind and fail force the recommendation to KILL. A warn caps a CLEAR recommendation at CONDITIONAL. Its thresholds are constants in the check until RISK's config file takes them. The multi-hop funder walk is not part of this report.
 2. S2 - Apply the thresholds table: compare each component against the pinned thresholds (authority flags, top-holder concentration, liquidity floor multiple). Thresholds change only through a reviewed config change, not per-ticket judgment.
 3. S3 - Handle blind honestly: when a check cannot run (missing data, degraded RPC), mark it blind with the cause and route the ticket to RISK. Blind plus urgency is still blind.
 4. S4 - Attach the verdict: store the full report with the ticket so RISK, WHALE, and the journal all read the same reasons. Summaries without reasons are not verdicts.

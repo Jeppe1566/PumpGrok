@@ -2,8 +2,14 @@
 
 Every check returns a reasoned row; a check without data returns
 ``status="blind"`` instead of raising. ``REQUIRED_IDS`` force a KILL
-verdict when blind; ``ADVISORY_IDS`` are blind by construction in Phase 3
-(no data source wired) and never force the verdict on their own.
+verdict when blind. ``ADVISORY_IDS`` are blind by construction (no data
+source wired) and never force the verdict on their own.
+
+``bundler_cluster`` is required by the safety report, but it is not part of
+``REQUIRED_IDS``. Entry checks reuse that frozenset, and adopting the new
+row there belongs to RISK. ``REPORT_REQUIRED_EXTRA`` is what the report
+itself treats as required: a blind or a fail forces KILL, and a warn caps
+the recommendation at CONDITIONAL.
 """
 
 from __future__ import annotations
@@ -51,7 +57,10 @@ REQUIRED_IDS: frozenset[str] = frozenset(
 )
 
 
-ADVISORY_IDS: frozenset[str] = frozenset({"transfer_tax", "honeypot", "bundler_cluster"})
+ADVISORY_IDS: frozenset[str] = frozenset({"transfer_tax", "honeypot"})
+
+# Required on the safety report only. See the module docstring.
+REPORT_REQUIRED_EXTRA: frozenset[str] = frozenset({"bundler_cluster"})
 
 # Amendment 2026-10-25: SAFE-4 (top10_concentration) and SAFE-8
 # (deployer_history) report BLIND as advisory while no paid RPC provider is

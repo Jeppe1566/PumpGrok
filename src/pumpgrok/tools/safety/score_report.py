@@ -8,6 +8,8 @@ data returns ``blind``, never an exception. A blind check on a required
 id, a required id left out of ``checks``, or a hard top-5 veto, forces
 ``verdict_recommendation = KILL``, except a blind SAFE-4/SAFE-8 holder pair, which
 stays advisory while no paid RPC provider is recorded (amendment 2026-10-25).
+``bundler_cluster`` is report-required (``REPORT_REQUIRED_EXTRA``): blind and
+fail force KILL, and warn caps a CLEAR recommendation at CONDITIONAL.
 Recommendation only: RISK issues the verdict from the journaled report.
 
 ``creator`` is caller-supplied (creation event): the mint account carries
@@ -34,6 +36,7 @@ from pumpgrok.tools._common import SOLANA_RPC_SOURCE, MintStr, meta_now, utcnow
 from pumpgrok.tools.market.liquidity import LiquidityIn, run_liquidity
 from pumpgrok.tools.onchain.authorities_tool import AuthoritiesIn, run_authorities
 from pumpgrok.tools.onchain.deployer_history import DeployerHistoryIn, run_deployer_history
+from pumpgrok.tools.onchain.launch_block import LaunchBlind, LaunchWindow, load_launch_window
 from pumpgrok.tools.onchain.lp_status import LpStatusIn, run_lp_status
 from pumpgrok.tools.onchain.rpc import RpcClient
 from pumpgrok.tools.onchain.token_metadata import TokenMetadataIn, run_token_metadata
@@ -42,11 +45,13 @@ from pumpgrok.tools.safety.checks import (
     ADVISORY_IDS,
     CHECK_IDS,
     HOLDER_ADVISORY_PAIR,
+    REPORT_REQUIRED_EXTRA,
     REQUIRED_IDS,
     CheckId,
     CheckResult,
 )
 from pumpgrok.tools.safety.checks.authority import check_freeze_authority, check_mint_authority
+from pumpgrok.tools.safety.checks.bundler import assess_bundler, blind_bundler
 from pumpgrok.tools.safety.checks.readers import (
     check_deployer_history,
     check_liquidity_depth,
@@ -58,6 +63,7 @@ from pumpgrok.tools.safety.provider import paid_rpc_provider_recorded
 
 _WARN_PENALTY = Decimal(10)
 _FAIL_PENALTY = Decimal(25)
+_REPORT_REQUIRED = REQUIRED_IDS | REPORT_REQUIRED_EXTRA
 
 _KNOWN_THRESHOLD_KEYS = tuple(SafetyThresholds.model_fields)
 
@@ -128,6 +134,7 @@ class _Readings:
     top: dict[str, Any] | None
     dep: dict[str, Any] | None
     liq: dict[str, Any] | None
+    launch: LaunchWindow | LaunchBlind | None
 
 
 # Direction of each threshold: a higher value is stricter for the fields below
@@ -244,7 +251,16 @@ async def _read_all(inp: ScoreReportIn, rpc: RpcClient, runnable: list[CheckId])
         if "liquidity_depth" in needed
         else None
     )
-    return _Readings(auth=auth, lp=lp, meta=meta, top=top, dep=dep, liq=liq)
+    launch = await _read_launch(inp, rpc) if "bundler_cluster" in needed else None
+    return _Readings(auth=auth, lp=lp, meta=meta, top=top, dep=dep, liq=liq, launch=launch)
+
+
+async def _read_launch(inp: ScoreReportIn, rpc: RpcClient) -> LaunchWindow | LaunchBlind:
+    """The launch window, or a blind reason. Never raises."""
+    try:
+        return await load_launch_window(rpc, inp.mint, inp.curve_account, creator=inp.creator)
+    except DataStale:
+        return LaunchBlind("launch window unreadable")
 
 
 def _reader_row(
@@ -320,6 +336,8 @@ def _reader_rows(
                 evidence=evidence,
             )
         )
+    if "bundler_cluster" in runnable:
+        rows.append(_bundler_row(readings.launch, evidence, clock))
     if "deployer_history" in runnable:
         if inp.creator is None:
             rows.append(
@@ -362,6 +380,24 @@ def _reader_rows(
             )
         )
     return rows
+
+
+def _bundler_row(
+    launch: LaunchWindow | LaunchBlind | None, evidence: list[Evidence], clock: Clock
+) -> CheckResult:
+    """Pass, warn, or fail a proved window; anything else is blind."""
+    if not isinstance(launch, LaunchWindow):
+        reason = launch.reason if isinstance(launch, LaunchBlind) else "launch window unread"
+        return blind_bundler(reason)
+    evidence.append(
+        Evidence(
+            check="bundler_cluster",
+            source=SOLANA_RPC_SOURCE,
+            slot=launch.creation_slot,
+            fetched_at=utcnow(clock),
+        )
+    )
+    return assess_bundler(launch)
 
 
 def _advisory_rows(wanted: set[str], evidence: list[Evidence], clock: Clock) -> list[CheckResult]:
@@ -430,12 +466,12 @@ async def run_score_report(
     advisory_active = not paid_rpc_provider_recorded()
     # A required check left out of ``checks`` was never evaluated: it forces KILL like a
     # blind required check, and the holder advisory pair does not excuse it.
-    omitted_required = REQUIRED_IDS - wanted
+    omitted_required = _REPORT_REQUIRED - wanted
     blind_required = [
         r.id
         for r in rows
         if r.status == "blind"
-        and r.id in REQUIRED_IDS
+        and r.id in _REPORT_REQUIRED
         and not (advisory_active and r.id in HOLDER_ADVISORY_PAIR)
     ]
     advisory_blind_checks = [
@@ -443,8 +479,12 @@ async def run_score_report(
         for r in rows
         if r.status == "blind" and advisory_active and r.id in HOLDER_ADVISORY_PAIR
     ]
-    forced_kill = hard_veto or bool(blind_required) or bool(omitted_required)
+    bundler_fail = any(row.id == "bundler_cluster" and row.status == "fail" for row in rows)
+    bundler_warn = any(row.id == "bundler_cluster" and row.status == "warn" for row in rows)
+    forced_kill = hard_veto or bool(blind_required) or bool(omitted_required) or bundler_fail
     verdict = _verdict(score, forced_kill, active)
+    if bundler_warn and verdict == "CLEAR":
+        verdict = "CONDITIONAL"
 
     out = {
         "score": int(score),
