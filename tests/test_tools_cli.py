@@ -635,8 +635,6 @@ class TestOperatorVerbs:
     @pytest.mark.parametrize(
         "argv",
         [
-            ["scout", "discover"],
-            ["scout", "pipeline", "--candidates"],
             ["risk", "audit"],
             ["chief", "pickup"],
             ["rug", "watch"],
@@ -718,8 +716,8 @@ class TestCliRegressionSweep:
             (["killswitch", "flatten", "--reason", "sweep"], 0),
             (["killswitch", "status"], 0),
             (["killswitch", "clear", "--by", "human:op", "--reason", "sweep"], 0),
-            (["scout", "discover"], 5),
-            (["scout", "pipeline", "--candidates"], 5),
+            (["scout", "discover"], 1),
+            (["scout", "pipeline", "--candidates"], 0),
             (["risk", "audit"], 5),
             (["chief", "pickup"], 5),
             (["rug", "watch"], 5),

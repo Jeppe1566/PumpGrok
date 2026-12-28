@@ -44,7 +44,6 @@ _TOOLS_HELP = (
     "  pumpgrok tools exec.quote --help",
 )
 
-_SCOUT_FLOW = ("market.trades", "market.liquidity", "onchain.authorities", "journal.append")
 _RISK_AUDIT = (
     "portfolio.ledger_read",
     "portfolio.exposure",
@@ -65,7 +64,6 @@ _RUG_WATCH = (
 
 # Find-only verbs (B5 partial): verb -> (calling seat, capabilities resolved through find).
 _FIND_ONLY_ROUTES: dict[str, tuple[str, tuple[str, ...]]] = {
-    "scout": ("scout", _SCOUT_FLOW),
     "risk": ("risk", _RISK_AUDIT),
     "chief": ("chief", _CHIEF_PICKUP),
     "rug": ("rug", _RUG_WATCH),

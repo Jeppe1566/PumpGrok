@@ -1,0 +1,70 @@
+{
+  "task_id": "scout-launch-scanner",
+  "bot": "bot-02-risk",
+  "branch": "bot-02-risk/scout-launch-scanner",
+  "approved_by": "",
+  "status": "Draft. Approval left blank for Jeppe.",
+  "commands": [
+    {
+      "cmd": "uv run ruff check .",
+      "exit_code": 0,
+      "output_tail": "All checks passed!"
+    },
+    {
+      "cmd": "uv run ruff format --check .",
+      "exit_code": 0,
+      "output_tail": "1630 files already formatted"
+    },
+    {
+      "cmd": "uv run mypy src/",
+      "exit_code": 0,
+      "output_tail": "Success: no issues found in 362 source files"
+    },
+    {
+      "cmd": "uv run pytest -q tests/scout/test_launch_scanner.py tests/safety/test_blind_advisory.py --tb=line",
+      "exit_code": 0,
+      "output_tail": "exit 0"
+    },
+    {
+      "cmd": "./scripts/check.sh",
+      "exit_code": 0,
+      "output_tail": "PumpGrok repository structure looks healthy."
+    },
+    {
+      "cmd": "uv run pytest -q ci/tests/test_security_workflows.py::TestGatesWorkflow --tb=short",
+      "exit_code": 0,
+      "output_tail": "10 passed"
+    },
+    {
+      "cmd": "python3 -P ci/gates/run_all.py --bot bot-02-risk --base origin/bot-05-rug/bundler-cluster-check --receipt .receipts/bot-02-risk/v4-p-scout-launch-scanner.json",
+      "exit_code": 1,
+      "output_tail": "G-1 PASS (11 files). G-2 FAIL: approved_by is missing. G-3 through G-8 PASS."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "scout discover scores portal create frames through the launch-window reader, and scout pipeline --candidates lists paper mints from the trades file.",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "The holder-advisory safety tests supply a clean launch window, so a blind holder row still does not force KILL on its own.",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "ruff check reported no issues.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "mypy on src/ reported no issues.",
+      "evidence_command_index": 2
+    }
+  ],
+  "unverified": [
+    "DexScreener is not called. Pump.fun coin enrichment is used when an HTTP client is passed, and a failed read is recorded as unavailable.",
+    "The verb does not open a PumpPortal websocket. Frames come from a JSONL file. The live subscription stays on PortalFeed.",
+    "approved_by is blank for Jeppe. G-2 stays failed until that review. No live RPC call was made.",
+    "Quality Gates on the first CI run diffed this branch against main, because github.base_ref is the stack root. Comparison steps now use the pull request's immediate base. Trusted gate overlays still come from github.base_ref.",
+    "The fast suite on this tree before the receipt rename reached 90.09% coverage and failed one allowlist test. That test passes after the v4-p receipt name."
+  ],
+  "rollback_plan": "Revert this branch with git revert. The change is source and tests only; ledger rows and operator data stay put. Recovery is a revert commit."
+}
