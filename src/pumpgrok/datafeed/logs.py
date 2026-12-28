@@ -200,6 +200,7 @@ class LogsFeed:
         if event.mint not in self._watch:
             self._stats.unwatched += 1
             return
+        self._watch.touch(event.mint)
         occurred_at = self._clock.utc_iso()
         if isinstance(event, TradeEvent):
             if self._metadata is not None and event.is_buy:

@@ -3,13 +3,17 @@
 Only the two allowlisted subscriptions are sent, through the read-only boundary. Frame
 shapes are the assumed PumpPortal ``txType`` values ``create`` and ``migrate``; any other
 or incomplete frame is counted as malformed and never guessed. Creation admits the mint
-to the watch set; a full set counts the overflow and publishes nothing. Migration of an
+to the watch set; a full set of held mints counts the overflow and publishes nothing,
+otherwise the stalest candidate is rotated out so the new launch is admitted. Migration of an
 unwatched mint is counted, not published. An admitted creation also deposits its metadata
 evidence (name, metadata URI, the observed creation instant) in the shared metadata book,
 so the ticks the logs feed records for the mint can carry it.
 """
 
 from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
 
 from pumpgrok.datafeed.bridge import ObservationBridge
 from pumpgrok.datafeed.metadata import MetadataBook
@@ -27,6 +31,8 @@ from pumpgrok.events.sources import SourceSupervisor
 from pumpgrok.replay.clock import Clock
 
 PORTAL_SUBSCRIPTIONS = ("subscribeNewToken", "subscribeMigration")
+
+log = logging.getLogger(__name__)
 
 
 def _text(frame: dict[str, object], key: str) -> str | None:
@@ -46,6 +52,7 @@ class PortalFeed:
         bridge: ObservationBridge,
         limiter: RollingWindowLimiter,
         metadata: MetadataBook | None = None,
+        protect: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._boundary = boundary
         self._clock = clock
@@ -53,6 +60,7 @@ class PortalFeed:
         self._bridge = bridge
         self._limiter = limiter
         self._metadata = metadata
+        self._protect = protect
         self._stats = FeedStats()
         self._gaps = GapLedger(clock, sink=bridge.recorder.record_gap)
         self._recovery = Recovery(
@@ -111,9 +119,19 @@ class PortalFeed:
             self._stats.duplicate += 1
             return
         occurred_at = self._clock.utc_iso()
+        if self._protect is not None:
+            await self._protect()
         if not self._mintbook.admit_created(mint, occurred_at):
             self._stats.unwatched += 1
+            log.info("portal launch %s dropped: watch set held slots are full", mint)
             return
+        evicted = self._mintbook.last_evicted
+        if evicted is not None:
+            log.info(
+                "portal released evicted mint %s after admitting launch %s",
+                evicted,
+                mint,
+            )
         if self._metadata is not None:
             # The create frame is the token's metadata evidence: its name and
             # the URI of its metadata document (the stream carries no image
