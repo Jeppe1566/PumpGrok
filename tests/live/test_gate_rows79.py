@@ -11,16 +11,18 @@ never a real credential.
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import hmac
 import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from operator_harness import TestOperator, current_test_operator
 from pumpgrok.cli.validators import _jsonable
 from pumpgrok.config.settings import Settings
 from pumpgrok.core.idempotency import canonical_json
+from pumpgrok.core.operator_authority import canonical_message
 from pumpgrok.execution.live.live_gate import STOP_UNREADABLE, LiveGate
 from pumpgrok.ledger.store import LedgerStore
 
@@ -55,9 +57,23 @@ def _body(settings: Settings, **overrides: Any) -> dict[str, Any]:
 
 
 def _write_record(root: Path, body: dict[str, Any], key: str = KEY) -> None:
-    signature = hmac.new(key.encode("utf-8"), canonical_json(body).encode("utf-8"), hashlib.sha256)
+    operator = current_test_operator() if key == KEY else TestOperator.generate()
+    signer = operator.label
+    message = canonical_message(
+        "go_live",
+        {
+            "config_hash": str(body["config_hash"]),
+            "notional_cap_lamports": str(body["notional_cap_lamports"]),
+            "expires_at": str(body["expires_at"]),
+            "nonce": "cd" * 16,
+            "ledger_id": str(body["ledger_id"]),
+            "approved_by": signer,
+        },
+    )
     record = dict(body)
-    record["signature"] = base64.b64encode(signature.digest()).decode("ascii")
+    record["confirmed_by"] = signer
+    record["signed_message"] = message
+    record["signature"] = operator.sign(message)
     target = root / "var" / "live_confirmation.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -80,7 +96,7 @@ def test_valid_fresh_confirmation_meets_row_7(tmp_path: Path) -> None:
     _write_record(tmp_path, _body(settings))
     row = _gate(tmp_path, settings, _keyed())["confirmation_record"]
     assert row.met is True
-    assert "human:alice" in row.reason
+    assert "human:" in row.reason
 
 
 def test_expired_confirmation_unmets_row_7(tmp_path: Path) -> None:
@@ -96,15 +112,18 @@ def test_config_hash_mismatch_unmets_row_7(tmp_path: Path) -> None:
     _write_record(tmp_path, _body(settings, config_hash="0" * 64))
     row = _gate(tmp_path, settings, _keyed())["confirmation_record"]
     assert row.met is False
-    assert "config_hash" in row.reason
+    assert "signed message" in row.reason or "config_hash" in row.reason
 
 
-def test_missing_key_unmets_row_7(tmp_path: Path) -> None:
+def test_missing_key_unmets_row_7(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     _write_record(tmp_path, _body(settings))
+    empty = tmp_path / "empty-pin.json"
+    empty.write_text('{"public_key": "", "fingerprint": ""}\n', encoding="utf-8")
+    monkeypatch.setattr("pumpgrok.core.operator_authority.PIN_PATH", empty)
     row = _gate(tmp_path, settings, {})["confirmation_record"]
     assert row.met is False
-    assert "PUMPGROK_CONFIRMATION_KEY" in row.reason
+    assert "public key" in row.reason
 
 
 def test_wrong_key_signature_unmets_row_7(tmp_path: Path) -> None:
@@ -112,7 +131,7 @@ def test_wrong_key_signature_unmets_row_7(tmp_path: Path) -> None:
     _write_record(tmp_path, _body(settings), key="a-different-throwaway-key")
     row = _gate(tmp_path, settings, _keyed())["confirmation_record"]
     assert row.met is False
-    assert "signature does not verify" in row.reason
+    assert "signature" in row.reason or "pinned" in row.reason
 
 
 def test_record_cap_above_settings_cap_unmets_row_7(tmp_path: Path) -> None:

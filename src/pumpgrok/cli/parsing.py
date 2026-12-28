@@ -253,7 +253,13 @@ def _add_onboarding(verbs: _VerbsAction, mode_option: _Parser) -> None:
     )
     onboarding_cmd = onboarding.add_subparsers(dest="cmd", required=True, metavar="ONBOARDING")
     onboarding_cmd.add_parser(
-        "init-key", help="create the operator key (interactive terminal, operator account)"
+        "init-key",
+        help="pin the operator OpenSSH public key (generate it on the operator machine)",
+    )
+    onboarding_cmd.add_parser("pin-key", help="alias of init-key")
+    onboarding_cmd.add_parser(
+        "migrate",
+        help="re-sign legacy seat and autonomy grants; does not delete operator.key",
     )
     onboarding_cmd.add_parser("list", help="roster-derived tool choices and the RPC choice")
     access = onboarding_cmd.add_parser("access", help="explicitly allow or deny a seat tool")

@@ -9,9 +9,11 @@ consumed in the same batch as the clear row, so an approval clears one kill once
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 from typing import Any
 
-from pumpgrok.core.approvals import ApprovalRecord
+from pumpgrok.core.approvals import ApprovalRecord, require_signed_approval
+from pumpgrok.core.operator_authority import OperatorAuthorityError
 from pumpgrok.ledger.reducer import LedgerState
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.risk.killswitch import SEAT_RE
@@ -121,6 +123,17 @@ def clear_strategy_kill(
     _human(by)
     if approval.kind != "killswitch_clear":
         raise StrategyKillRefused(f"clear needs a killswitch_clear approval, got {approval.kind!r}")
+    try:
+        verified = require_signed_approval(
+            approval,
+            action="killswitch_clear",
+            now=datetime.fromisoformat(ts_utc.replace("Z", "+00:00")),
+            store=store,
+        )
+    except (OperatorAuthorityError, ValueError) as exc:
+        raise StrategyKillRefused(str(exc)) from exc
+    if verified.fields["reason"] != reason:
+        raise StrategyKillRefused("strategy kill clear signature does not match the reason")
     if not _killed(store, strategy_id):
         raise StrategyKillRefused(f"strategy {strategy_id} is not killed")
     epoch = _cleared_count(store, strategy_id)
@@ -157,6 +170,10 @@ def clear_strategy_kill(
             "exit_rule_id": approval.exit_rule_id or "",
             "raw_message": reason,
             "consumed": True,
+            "signed_message": approval.signed_message,
+            "signature": approval.signature,
+            "nonce": approval.nonce,
+            "expires_at": approval.expires_at,
         },
     }
     if store.by_key(str(consumed["idempotency_key"])) is not None:

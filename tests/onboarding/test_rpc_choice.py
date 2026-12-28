@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import signed_rpc_choice
 from pumpgrok.ledger import operator_choices as oc
 from pumpgrok.ledger.store import LedgerStore
 
@@ -44,7 +45,7 @@ def test_explicit_choice_records_only_scheme_host_and_port(operator_home: Path) 
     secret_url = "https://user:hunter2@api.mainnet-beta.solana.com:443/v1/abc?api-key=sekrit#top"
     store = LedgerStore(LEDGER)
     try:
-        oc.record_rpc_choice(
+        signed_rpc_choice(
             store,
             url=secret_url,
             configured_urls=[DEFAULT_RPC],
@@ -76,7 +77,7 @@ def test_endpoint_outside_the_configured_list_is_refused(operator_home: Path) ->
     store = LedgerStore(LEDGER)
     try:
         with pytest.raises(oc.OperatorChoiceError, match="not a configured endpoint"):
-            oc.record_rpc_choice(
+            signed_rpc_choice(
                 store,
                 url="https://rpc.unlisted.example",
                 configured_urls=[DEFAULT_RPC],
@@ -93,14 +94,14 @@ def test_latest_explicit_choice_wins(operator_home: Path) -> None:
     second = "https://solana-rpc.example.net:8443"
     store = LedgerStore(LEDGER)
     try:
-        oc.record_rpc_choice(
+        signed_rpc_choice(
             store,
             url=DEFAULT_RPC,
             configured_urls=[DEFAULT_RPC, second],
             operator_dir=Path("var") / "operator",
             now=NOW,
         )
-        oc.record_rpc_choice(
+        signed_rpc_choice(
             store,
             url=second,
             configured_urls=[DEFAULT_RPC, second],

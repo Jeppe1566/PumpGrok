@@ -1,0 +1,17 @@
+change_id: operator-signing
+proposed_by: bot-02-risk
+surface: contracts/events/approval_recorded.schema.json
+surfaces: []
+breaking: false
+version: "1.5.0"
+previous_version: "1.4.0"
+summary: >-
+  Adds optional signed_message, signature, nonce and expires_at fields to
+  ApprovalRecorded. Existing rows still validate: each field defaults to an
+  empty string. A human approval without a signature that verifies against
+  the pinned operator public key is not approved. No event kind is removed
+  or renamed, and no previously required field changed. Version 1.5.0 is the
+  next minor after 1.4.0 of contracts/changes/v5-gap-flatten-vocab.yaml.
+semantic_changes: []
+migration_note: ""
+acknowledgements: []

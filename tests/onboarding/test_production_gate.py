@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from operator_harness import signed_tool_choice
 from pumpgrok.config.settings import load_settings
 from pumpgrok.core.bot import BotManifest
 from pumpgrok.core.errors import PermissionDenied
@@ -70,7 +71,7 @@ def _build(*, production: bool) -> Built:
 def _record(seat: str, tool: str, decision: str) -> None:
     store = LedgerStore(LEDGER)
     try:
-        oc.record_tool_choice(
+        signed_tool_choice(
             store,
             seat=seat,
             tool=tool,

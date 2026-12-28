@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from operator_harness import signed_rpc_choice, signed_tool_choice
 from pumpgrok.config.settings import load_settings
 from pumpgrok.core.manifests import EXPECTED_SEAT_IDS, roster_tool_names
 from pumpgrok.doctor import INPUT_NAMES, InputRecord, failing_inputs, input_inventory
@@ -103,7 +104,7 @@ def _record_rpc_default_url() -> None:
     oc.init_key(oc.OPERATOR_DIR)
     store = LedgerStore(PAPER_LEDGER_PATH)
     try:
-        oc.record_rpc_choice(
+        signed_rpc_choice(
             store,
             url=DEFAULT_RPC,
             configured_urls=[DEFAULT_RPC],
@@ -233,7 +234,7 @@ def test_seat_tools_need_a_decision_for_every_roster_tool() -> None:
     assert (record.status, record.source) == ("missing", "none")
     store = LedgerStore(PAPER_LEDGER_PATH)
     try:
-        oc.record_tool_choice(
+        signed_tool_choice(
             store,
             seat=seat,
             tool=tool,

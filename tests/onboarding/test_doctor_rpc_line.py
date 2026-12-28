@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from operator_harness import signed_rpc_choice
 from pumpgrok.config.settings import load_settings
 from pumpgrok.doctor import doctor_report
 from pumpgrok.ledger import operator_choices as oc
@@ -40,7 +41,7 @@ def _onb08() -> str:
 def _record_rpc(url: str) -> None:
     store = LedgerStore(LEDGER)
     try:
-        oc.record_rpc_choice(
+        signed_rpc_choice(
             store,
             url=url,
             configured_urls=[DEFAULT_RPC],
@@ -100,11 +101,11 @@ def test_corrupt_choices_file_is_a_warning_not_a_default() -> None:
 
 
 def test_deleted_key_with_choices_on_disk_is_a_warning_not_a_default() -> None:
+    """Deleting the legacy key does not unbind a signed endpoint choice."""
     oc.init_key(OPERATOR)
     _record_rpc(DEFAULT_RPC)
     (OPERATOR / oc.KEY_NAME).unlink()
 
     line = _onb08()
-    assert line.startswith("warn"), line
-    assert "rpc=unavailable" in line
-    assert "rpc=default" not in line
+    assert line.startswith("ok"), line
+    assert "rpc=explicit" in line

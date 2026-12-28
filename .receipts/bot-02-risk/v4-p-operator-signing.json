@@ -1,0 +1,56 @@
+{
+  "task_id": "operator-signing",
+  "bot": "bot-02-risk",
+  "branch": "bot-02-risk/operator-signing-ea91",
+  "approved_by": "",
+  "commands": [
+    {
+      "id": "ruff",
+      "cmd": "uv run ruff check . && uv run ruff format --check .",
+      "exit_code": 0,
+      "log": "All checks passed; 1625 files already formatted"
+    },
+    {
+      "id": "mypy",
+      "cmd": "uv run mypy src/",
+      "exit_code": 0,
+      "log": "Success: no issues found in 358 source files"
+    },
+    {
+      "id": "pytest-cov",
+      "cmd": "uv run pytest -q -m 'not slow' --cov=pumpgrok",
+      "exit_code": 0,
+      "log": "Required test coverage of 89.9% reached. Total coverage: 89.91%"
+    },
+    {
+      "id": "audit",
+      "cmd": "make audit",
+      "exit_code": 0,
+      "log": "No known vulnerabilities found"
+    },
+    {
+      "id": "check-sh",
+      "cmd": "./scripts/check.sh",
+      "exit_code": 0,
+      "log": "ok: 35 skills, 10 agents, 632 markdown files checked"
+    },
+    {
+      "id": "schemas",
+      "cmd": "uv run python scripts/generate-event-schemas.py --check",
+      "exit_code": 0,
+      "log": "event schemas clean: 22 schemas match ledger/events.py"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "Operator authority is an Ed25519 SSHSIG over a canonical message, checked against the pinned public key. Unsigned human rows, a forged signature, the wrong key, the wrong namespace, an expired signature, a replayed nonce, a tampered field, and a missing pin are not approvals.",
+      "evidence_command_index": 2
+    }
+  ],
+  "unverified": [
+    "approved_by is blank until a human reviewer fills it.",
+    "No live RPC call was made. Paper mode remains the default and run --mode live still exits 3.",
+    "A process that can rewrite the running code or commit a new pin can still change which public key is trusted. That change is a reviewed commit.",
+    "Journal resume notes, promotion demote, and strategy-kill set still accept a human: label without a signature. Strategy-kill clear through the journal path now requires a strategy_kill signature."
+  ]
+}

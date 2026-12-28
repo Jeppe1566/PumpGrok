@@ -1,0 +1,7 @@
+{
+  "scheme": "ssh-ed25519",
+  "namespace": "pumpgrok-approval",
+  "public_key": "",
+  "fingerprint": "",
+  "comment": "Empty until the operator pins an OpenSSH Ed25519 public key. See docs/operator-signing.md."
+}

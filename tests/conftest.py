@@ -7,6 +7,7 @@ modern path (`websockets.asyncio.client.connect`) and the top-level alias.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import httpx
@@ -14,8 +15,17 @@ import pytest
 import websockets
 import websockets.asyncio.client
 
+import pumpgrok.core.approvals as approvals
+import pumpgrok.core.operator_authority as operator_authority
 import pumpgrok.engine.monitor
 from harness import NetworkBlocked
+from operator_harness import (
+    TestOperator,
+    install_operator,
+    reset_operator,
+    sign_human_record,
+    write_operator_pin,
+)
 from pumpgrok.core.manifests import EXPECTED_SEAT_IDS, roster_tool_names
 from pumpgrok.ledger import operator_choices as oc
 
@@ -28,6 +38,41 @@ def _blocked_sync(*_args: Any, **_kwargs: Any) -> Any:
 
 async def _blocked_async(*_args: Any, **_kwargs: Any) -> Any:
     raise NetworkBlocked(_MESSAGE)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_test_operator(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+):
+    """Every test sees a generated operator pin. Production still reads the repo file."""
+    operator = TestOperator.generate()
+    path = tmp_path_factory.mktemp("operator-pin") / "operator_authority.json"
+    write_operator_pin(path, operator)
+    monkeypatch.setattr(operator_authority, "PIN_PATH", path)
+
+    def _accept(message: str) -> str:
+        return operator.sign(message)
+
+    for target in (
+        "pumpgrok.cli.operator_io.accept_signature",
+        "pumpgrok.cli.approve.accept_signature",
+        "pumpgrok.cli.onboarding.accept_signature",
+        "pumpgrok.cli.verbs_ops.accept_signature",
+        "pumpgrok.cli.verbs_state.accept_signature",
+    ):
+        monkeypatch.setattr(target, _accept)
+    token = install_operator(operator)
+    original = approvals.record_human_approval
+
+    def _record_signed(store: Any, record: Any, **kwargs: Any) -> Any:
+        return original(store, sign_human_record(record), **kwargs)
+
+    monkeypatch.setattr(approvals, "record_human_approval", _record_signed)
+    for module in list(sys.modules.values()):
+        if getattr(module, "record_human_approval", None) is original:
+            monkeypatch.setattr(module, "record_human_approval", _record_signed)
+    yield operator
+    reset_operator(token)
 
 
 @pytest.fixture(autouse=True)

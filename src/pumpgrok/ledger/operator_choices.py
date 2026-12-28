@@ -46,7 +46,7 @@ import sqlite3
 import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -54,8 +54,16 @@ from urllib.parse import urlsplit
 from pumpgrok.core.binding_key import draw_key_material
 from pumpgrok.core.idempotency import canonical_json
 from pumpgrok.core.manifests import EXPECTED_SEAT_IDS, roster_tool_names
+from pumpgrok.core.operator_authority import (
+    OperatorAuthorityError,
+    format_ts,
+    load_pin,
+    parse_message,
+    verify_message,
+)
 from pumpgrok.ledger.paths import PAPER_LEDGER_PATH
 from pumpgrok.ledger.store import LedgerStore
+from pumpgrok.replay.clock import WallClock
 
 __all__ = [
     "CHOICES_NAME",
@@ -72,6 +80,8 @@ __all__ = [
     "init_key",
     "operator_label",
     "read_authority",
+    "record_autonomy_choice",
+    "record_grant_batch",
     "record_rpc_choice",
     "record_tool_choice",
     "rpc_status",
@@ -219,6 +229,10 @@ def _digest(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(dict(payload)).encode("utf-8")).hexdigest()
 
 
+def _message_digest(message: str) -> str:
+    return hashlib.sha256(message.encode("utf-8")).hexdigest()
+
+
 def _read_protected(key: bytes, path: Path) -> list[dict[str, Any]]:
     """Every protected record, each authenticated. Any bad line fails the whole store."""
     if not path.exists():
@@ -253,11 +267,11 @@ def _latest_scope_rows(rows: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[s
     for row in rows:
         payload = row.get("payload")
         keys = payload.get("keys_changed") if isinstance(payload, Mapping) else None
-        if not isinstance(keys, list) or len(keys) != 1 or not isinstance(keys[0], str):
+        if not isinstance(keys, list):
             continue
-        if not keys[0].startswith(SCOPE_PREFIX):
-            continue
-        latest[keys[0].removeprefix(SCOPE_PREFIX)] = row
+        for key in keys:
+            if isinstance(key, str) and key.startswith(SCOPE_PREFIX):
+                latest[key.removeprefix(SCOPE_PREFIX)] = row
     return latest
 
 
@@ -302,11 +316,185 @@ def _authority(
     return decisions
 
 
-def read_authority(operator_dir: Path, ledger_path: Path) -> dict[str, Decision]:
-    """Latest decision per scope. Raises OperatorChoiceError when the trust anchor is unsound."""
-    _, key = _load_authority(operator_dir)
-    records = _read_protected(key, operator_dir / CHOICES_NAME)
-    return _authority(records, _ledger_scope_rows(ledger_path))
+def _now(moment: datetime | None) -> datetime:
+    if moment is not None:
+        return moment
+    return datetime.fromtimestamp(WallClock().now(), UTC)
+
+
+_RECORD_CACHE: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
+
+
+def _signed_records(path: Path) -> list[dict[str, Any]]:
+    """Signed choice lines. Legacy HMAC lines grant nothing. A bad signature fails the store."""
+    if not path.exists():
+        return []
+    try:
+        file_stat = path.stat()
+    except OSError as exc:
+        raise OperatorChoiceError("unavailable: choices.jsonl cannot be read") from exc
+    cache_key = (str(path), file_stat.st_mtime_ns, file_stat.st_size)
+    cached = _RECORD_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise OperatorChoiceError("unavailable: choices.jsonl cannot be read") from exc
+    records: list[dict[str, Any]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        records.extend(_records_from_line(number, line))
+    _RECORD_CACHE[cache_key] = records
+    return records
+
+
+def _records_from_line(number: int, line: str) -> list[dict[str, Any]]:
+    """One choices.jsonl line, or nothing for a legacy HMAC line or a blank line."""
+    if not line.strip():
+        return []
+    try:
+        raw = json.loads(line)
+    except ValueError as exc:
+        raise OperatorChoiceError(f"unavailable: choices.jsonl line {number} is corrupt") from exc
+    if not isinstance(raw, dict):
+        raise OperatorChoiceError(f"unavailable: choices.jsonl line {number} is malformed")
+    if "signature" not in raw and "mac" in raw:
+        return []
+    message = raw.get("message")
+    signature = raw.get("signature")
+    if not isinstance(message, str) or not isinstance(signature, str):
+        raise OperatorChoiceError(f"unavailable: choices.jsonl line {number} is malformed")
+    verified = _verified_choice(number, message, signature)
+    if verified is None:
+        return []
+    payload = raw.get("payload")
+    digest_ok = isinstance(payload, dict) and raw.get("digest") == _message_digest(message)
+    bound = raw.get("by") == verified.approved_by and raw.get("idempotency_key") == (
+        f"operator-sig|{verified.nonce}"
+    )
+    if not isinstance(payload, dict) or not digest_ok or not bound:
+        raise OperatorChoiceError(f"choices.jsonl line {number}: authentication failed")
+    if not _payload_matches_signature(payload, verified):
+        raise OperatorChoiceError(f"choices.jsonl line {number}: authentication failed")
+    raw["scope"] = str(raw.get("scope", ""))
+    rows = [raw]
+    if verified.action == "grant_batch":
+        rows.extend(_expand_batch(raw, verified.fields["items"], verified))
+    return rows
+
+
+def _same(payload: Mapping[str, Any], key: str, expected: object) -> bool:
+    return str(payload.get(key, "")) == str(expected)
+
+
+def _payload_matches_signature(payload: Mapping[str, Any], verified: Any) -> bool:
+    """The stored decision must be the one the signature names. A rewritten field fails closed."""
+    fields = verified.fields
+    if verified.action == "seat_grant":
+        return (
+            _same(payload, "seat", fields["seat"])
+            and _same(payload, "tool", fields["tool"])
+            and _same(payload, "decision", fields["decision"])
+        )
+    if verified.action == "autonomy":
+        return _same(payload, "policy", fields["policy"]) or _same(
+            payload, "decision", fields["policy"]
+        )
+    if verified.action == "rpc":
+        endpoint = payload.get("endpoint")
+        if not isinstance(endpoint, dict):
+            return False
+        return (
+            str(endpoint.get("scheme", "")) == str(fields["scheme"])
+            and str(endpoint.get("host", "")) == str(fields["host"])
+            and str(endpoint.get("port", "")) == str(fields["port"])
+        )
+    return bool(verified.action == "grant_batch")
+
+
+def _verified_choice(number: int, message: str, signature: str) -> Any:
+    try:
+        _action, preview = parse_message(message)
+    except OperatorAuthorityError as exc:
+        raise OperatorChoiceError(f"choices.jsonl line {number}: {exc}") from exc
+    if preview["expires_at"] <= format_ts(_now(None)):
+        return None
+    try:
+        return verify_message(message, signature, now=_now(None))
+    except OperatorAuthorityError as exc:
+        raise OperatorChoiceError(f"choices.jsonl line {number}: {exc}") from exc
+
+
+def _expand_batch(raw: dict[str, Any], items: str, verified: Any) -> list[dict[str, Any]]:
+    """One signed batch becomes one protected record per item, sharing the batch signature."""
+    expanded: list[dict[str, Any]] = []
+    if not items:
+        return expanded
+    for item in items.split(","):
+        payload = _batch_item_payload(item, verified.fields)
+        if payload is None:
+            raise OperatorChoiceError("choices.jsonl grant batch item is malformed")
+        scope = str(payload["scope"])
+        clone = dict(raw)
+        clone["scope"] = scope
+        clone["payload"] = payload
+        clone["keys_changed"] = [f"{SCOPE_PREFIX}{scope}"]
+        expanded.append(clone)
+    return expanded
+
+
+def _batch_item_payload(item: str, fields: Mapping[str, str]) -> dict[str, Any] | None:
+    parts = item.split(":")
+    common = {
+        "v": 1,
+        "at": fields["expires_at"],
+        "nonce": fields["nonce"],
+        "expires_at": fields["expires_at"],
+        "decision": "",
+    }
+    if len(parts) == 2 and parts[0] == "autonomy":
+        return {
+            **common,
+            "scope": "autonomy",
+            "kind": "autonomy",
+            "policy": parts[1],
+            "decision": parts[1],
+        }
+    if len(parts) == 4 and parts[0] == "tool":
+        return {
+            **common,
+            "scope": tool_scope(parts[1], parts[2]),
+            "kind": "tool",
+            "seat": parts[1],
+            "tool": parts[2],
+            "decision": parts[3],
+        }
+    if len(parts) == 4 and parts[0] == "rpc":
+        return {
+            **common,
+            "scope": RPC_SCOPE,
+            "kind": "rpc",
+            "decision": RPC_DECISION,
+            "endpoint": {"scheme": parts[1], "host": parts[2], "port": int(parts[3])},
+        }
+    return None
+
+
+def read_authority(
+    operator_dir: Path, ledger_path: Path, *, now: datetime | None = None
+) -> dict[str, Decision]:
+    """Latest signed decision per scope. Raises when the pin or a signature is unsound."""
+    if load_pin() is None:
+        raise OperatorChoiceError("no operator public key is pinned")
+    moment = _now(now)
+    records = _signed_records(operator_dir / CHOICES_NAME)
+    decisions = _authority(records, _ledger_scope_rows(ledger_path))
+    fresh: dict[str, Decision] = {}
+    for scope, decision in decisions.items():
+        expires = decision.payload.get("expires_at")
+        if isinstance(expires, str) and expires > format_ts(moment):
+            fresh[scope] = decision
+    return fresh
 
 
 def init_key(operator_dir: Path) -> None:
@@ -322,22 +510,50 @@ def init_key(operator_dir: Path) -> None:
         os.fsync(handle.fileno())
 
 
-def _writer_key(operator_dir: Path) -> tuple[bytes, str]:
-    """Key and ``human:`` label for the writer, which must be the operator account itself."""
-    owner, key = _load_authority(operator_dir)
-    if os.geteuid() != owner:
-        raise OperatorChoiceError(
-            "refused: only the operator account that owns the operator key may record choices"
-        )
-    return key, operator_label(owner)
+def legacy_grant_items(operator_dir: Path | None = None) -> list[str]:
+    """HMAC-authenticated grants, for the operator to re-sign. They grant nothing themselves.
+
+    The key file is only read. It is not deleted or rewritten.
+    """
+    directory = operator_dir or OPERATOR_DIR
+    try:
+        _owner, key = _load_authority(directory)
+        records = _read_protected(key, directory / CHOICES_NAME)
+    except OperatorChoiceError:
+        return []
+    latest: dict[str, dict[str, Any]] = {}
+    for record in records:
+        latest[str(record.get("scope", ""))] = record
+    items: list[str] = []
+    for _scope, record in sorted(latest.items()):
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        kind = payload.get("kind")
+        if kind == "tool" and payload.get("decision") == "allow":
+            items.append(f"tool:{payload.get('seat')}:{payload.get('tool')}:allow")
+        elif kind == "autonomy" and payload.get("policy") in ("manual-ticket", "autonomous-paper"):
+            items.append(f"autonomy:{payload.get('policy')}")
+        elif kind == "rpc":
+            endpoint = payload.get("endpoint")
+            if isinstance(endpoint, dict):
+                items.append(
+                    f"rpc:{endpoint.get('scheme')}:{endpoint.get('host')}:{endpoint.get('port')}"
+                )
+    return items
 
 
 def writer_identity(operator_dir: Path | None = None) -> str:
-    """The ``human:`` label of the operator account, or OperatorChoiceError. Records nothing."""
-    return _writer_key(operator_dir or OPERATOR_DIR)[1]
+    """The ``human:`` label of the pinned key. Records nothing. The directory is unused."""
+    del operator_dir
+    pin = load_pin()
+    if pin is None:
+        raise OperatorChoiceError("no operator public key is pinned")
+    return pin.label
 
 
 def _append_protected(path: Path, line: str) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as handle:
         handle.write(line + "\n")
@@ -352,15 +568,27 @@ def _commit(
     scope: str,
     body: dict[str, Any],
     now: datetime,
+    message: str,
+    signature: str,
 ) -> dict[str, Any]:
-    key, by = _writer_key(operator_dir)
-    stored = _read_protected(key, operator_dir / CHOICES_NAME)
-    ledger_rows = _latest_scope_rows(store.read(types=["ConfigChanged"], limit=None))
-    previous = _authority(stored, ledger_rows).get(scope)
-    ts_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    payload = {"v": 1, **body, "at": ts_utc, "nonce": draw_key_material(8).hex()}
-    digest = _digest(payload)
-    idempotency_key = f"operator-choice|{digest}"
+    """Bind one verified signature to the ledger. The private key is not involved."""
+    try:
+        verified = verify_message(message, signature, now=now)
+    except OperatorAuthorityError as exc:
+        raise OperatorChoiceError(str(exc)) from exc
+    if store.by_key(f"operator-sig|{verified.nonce}") is not None:
+        raise OperatorChoiceError("nonce has already been used")
+    by = verified.approved_by
+    ts_utc = format_ts(now)
+    payload = {
+        "v": 1,
+        **body,
+        "at": ts_utc,
+        "nonce": verified.nonce,
+        "expires_at": verified.fields["expires_at"],
+    }
+    digest = _message_digest(message)
+    idempotency_key = f"operator-sig|{verified.nonce}"
     keys_changed = [f"{SCOPE_PREFIX}{scope}"]
     record: dict[str, Any] = {
         "scope": scope,
@@ -370,9 +598,11 @@ def _commit(
         "keys_changed": keys_changed,
         "digest": digest,
         "payload": payload,
+        "message": message,
+        "signature": signature,
     }
-    line = canonical_json(record | {"mac": _mac(key, record)})
-    _append_protected(operator_dir / CHOICES_NAME, line)
+    _append_protected(operator_dir / CHOICES_NAME, canonical_json(record))
+    previous = ""
     store.append(
         ts_utc=ts_utc,
         source="manual",
@@ -383,7 +613,7 @@ def _commit(
             "source": "manual",
             "by": by,
             "keys_changed": keys_changed,
-            "old_hash": previous.digest if previous is not None else "",
+            "old_hash": previous,
             "new_hash": digest,
         },
     )
@@ -397,10 +627,12 @@ def record_tool_choice(
     tool: str,
     decision: str,
     now: datetime,
+    message: str,
+    signature: str,
     contracts_dir: Path | None = None,
     operator_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Record an authenticated allow, deny or revoke for one roster tool of one seat."""
+    """Record a signed allow, deny or revoke for one roster tool of one seat."""
     if decision not in TOOL_DECISIONS:
         raise ValueError(f"decision must be one of {sorted(TOOL_DECISIONS)}")
     if seat not in EXPECTED_SEAT_IDS:
@@ -408,12 +640,22 @@ def record_tool_choice(
     roster = roster_tool_names(contracts_dir or DEFAULT_CONTRACTS_DIR, seat)
     if tool not in roster:
         raise OperatorChoiceError(f"{tool} is not in the roster of {seat}")
+    try:
+        action, fields = parse_message(message)
+    except OperatorAuthorityError as exc:
+        raise OperatorChoiceError(str(exc)) from exc
+    if action != "seat_grant" or fields["seat"] != seat or fields["tool"] != tool:
+        raise OperatorChoiceError("signature does not name this seat and tool")
+    if fields["decision"] != decision:
+        raise OperatorChoiceError("signature decision does not match")
     return _commit(
         store,
         operator_dir=operator_dir or OPERATOR_DIR,
         scope=tool_scope(seat, tool),
         body={"kind": "tool", "seat": seat, "tool": tool, "decision": decision},
         now=now,
+        message=message,
+        signature=signature,
     )
 
 
@@ -423,17 +665,125 @@ def record_rpc_choice(
     url: str,
     configured_urls: Iterable[str],
     now: datetime,
+    message: str,
+    signature: str,
     operator_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Record an explicit choice of one configured RPC endpoint (scheme, host, port only)."""
+    """Record a signed choice of one configured RPC endpoint (scheme, host and port only)."""
     chosen = endpoint_choice(url, configured_urls)
+    try:
+        action, fields = parse_message(message)
+    except OperatorAuthorityError as exc:
+        raise OperatorChoiceError(str(exc)) from exc
+    if action != "rpc":
+        raise OperatorChoiceError("signature is not an rpc choice")
+    if (
+        fields["scheme"] != chosen.scheme
+        or fields["host"] != chosen.host
+        or int(fields["port"]) != chosen.port
+    ):
+        raise OperatorChoiceError("signature endpoint does not match")
     return _commit(
         store,
         operator_dir=operator_dir or OPERATOR_DIR,
         scope=RPC_SCOPE,
         body={"kind": "rpc", "decision": RPC_DECISION, "endpoint": chosen.as_dict()},
         now=now,
+        message=message,
+        signature=signature,
     )
+
+
+def record_autonomy_choice(
+    store: LedgerStore,
+    *,
+    policy: str,
+    now: datetime,
+    message: str,
+    signature: str,
+    operator_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Record a signed autonomy level. Unsigned ConfigChanged rows grant nothing."""
+    try:
+        action, fields = parse_message(message)
+    except OperatorAuthorityError as exc:
+        raise OperatorChoiceError(str(exc)) from exc
+    if action != "autonomy" or fields["policy"] != policy:
+        raise OperatorChoiceError("signature does not set this autonomy policy")
+    return _commit(
+        store,
+        operator_dir=operator_dir or OPERATOR_DIR,
+        scope="autonomy",
+        body={"kind": "autonomy", "policy": policy, "decision": policy},
+        now=now,
+        message=message,
+        signature=signature,
+    )
+
+
+def record_grant_batch(
+    store: LedgerStore,
+    *,
+    now: datetime,
+    message: str,
+    signature: str,
+    operator_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Import one signed batch. Each item becomes a scope on the same ledger row."""
+    try:
+        verified = verify_message(message, signature, now=now)
+    except OperatorAuthorityError as exc:
+        raise OperatorChoiceError(str(exc)) from exc
+    if verified.action != "grant_batch":
+        raise OperatorChoiceError("signature is not a grant batch")
+    if store.by_key(f"operator-sig|{verified.nonce}") is not None:
+        raise OperatorChoiceError("nonce has already been used")
+    keys = [f"{SCOPE_PREFIX}grant_batch"]
+    items = verified.fields["items"]
+    for item in items.split(",") if items else []:
+        payload = _batch_item_payload(item, verified.fields)
+        if payload is None:
+            raise OperatorChoiceError(f"grant batch item is malformed: {item}")
+        keys.append(f"{SCOPE_PREFIX}{payload['scope']}")
+    by = verified.approved_by
+    ts_utc = format_ts(now)
+    digest = _message_digest(message)
+    idempotency_key = f"operator-sig|{verified.nonce}"
+    record: dict[str, Any] = {
+        "scope": "grant_batch",
+        "by": by,
+        "ts_utc": ts_utc,
+        "idempotency_key": idempotency_key,
+        "keys_changed": keys,
+        "digest": digest,
+        "payload": {
+            "v": 1,
+            "kind": "grant_batch",
+            "items": items,
+            "decision": "batch",
+            "at": ts_utc,
+            "nonce": verified.nonce,
+            "expires_at": verified.fields["expires_at"],
+        },
+        "message": message,
+        "signature": signature,
+    }
+    _append_protected((operator_dir or OPERATOR_DIR) / CHOICES_NAME, canonical_json(record))
+    store.append(
+        ts_utc=ts_utc,
+        source="manual",
+        correlation_id="operator",
+        idempotency_key=idempotency_key,
+        type="ConfigChanged",
+        payload={
+            "source": "manual",
+            "by": by,
+            "keys_changed": keys,
+            "old_hash": "",
+            "new_hash": digest,
+        },
+    )
+    return record
 
 
 def rpc_status(

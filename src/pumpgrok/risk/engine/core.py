@@ -8,8 +8,13 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pumpgrok.core.adapter import OrderRequest, Side
-from pumpgrok.core.approvals import ApprovalRecord
+from pumpgrok.core.approvals import (
+    ApprovalRecord,
+    require_signed_approval,
+    signed_payload_trusted,
+)
 from pumpgrok.core.ids import Clock, IdFactory
+from pumpgrok.core.operator_authority import OperatorAuthorityError
 from pumpgrok.core.risk_budget import RiskBudget, budget_equity_lamports
 from pumpgrok.engine.reputation import ReputationBook
 from pumpgrok.ledger.fold_cache import IncrementalFold
@@ -259,6 +264,14 @@ class RiskEngine(_EngineSteps):
         records: dict[str, ApprovalRecord] = {}
         for approval_id, payload in latest.items():
             if bool(payload.get("consumed", False)):
+                continue
+            kind = str(payload.get("kind", ""))
+            human_kind = kind in ("human_buy", "human_sell", "exit_rule", "live_gate")
+            if human_kind and not signed_payload_trusted(
+                payload,
+                now=datetime.fromtimestamp(self._clock.now(), UTC),
+                store=self._store,
+            ):
                 continue
             try:
                 records[approval_id] = ApprovalRecord(
@@ -720,6 +733,17 @@ class RiskEngine(_EngineSteps):
             raise ValueError(f"halt clear must come from a human, got {by!r}")
         if approval.kind != "halt_clear":
             raise ValueError(f"halt clear needs a halt_clear approval, got {approval.kind!r}")
+        try:
+            verified = require_signed_approval(
+                approval,
+                action="halt_clear",
+                now=datetime.fromtimestamp(self._clock.now(), UTC),
+                store=self._store,
+            )
+        except OperatorAuthorityError as exc:
+            raise ValueError(str(exc)) from exc
+        if verified.fields["reason"] != reason:
+            raise ValueError("halt clear signature does not match the reason")
         if not self._fold().halt.active:
             raise ValueError("no active halt to clear")
         if self._store.by_key(f"consumed|{approval.id}") is not None:
@@ -782,6 +806,10 @@ class RiskEngine(_EngineSteps):
                     "exit_rule_id": approval.exit_rule_id or "",
                     "raw_message": reason,
                     "consumed": True,
+                    "signed_message": approval.signed_message,
+                    "signature": approval.signature,
+                    "nonce": approval.nonce,
+                    "expires_at": approval.expires_at,
                 },
             },
         ]

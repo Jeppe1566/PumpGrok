@@ -8,15 +8,17 @@ only: temp ledger and temp promotions dir, no network.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 
+from operator_harness import signed_autonomy
 from pumpgrok.backtest.divergence import check
 from pumpgrok.backtest.harness import HarnessResult
 from pumpgrok.backtest.metrics import MetricsReport
 from pumpgrok.ledger.active_set import ACTIVE_SET_KEY, read_active_set, record_active_set
-from pumpgrok.ledger.autonomy import autonomy_rows, read_autonomy
+from pumpgrok.ledger.autonomy import read_autonomy
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.upgrade.bounds import load_bounds
 from pumpgrok.upgrade.evidence import record_promotion
@@ -67,16 +69,7 @@ def test_promote_then_rollback_round_trip(tmp_path) -> None:
     """Record A, promote B through the gate, restore A: live reads back A."""
     store = LedgerStore(str(tmp_path / "ledger.sqlite"))
     try:
-        store.append_batch(
-            autonomy_rows(
-                "autonomous-paper",
-                "human:UPGRADE-TEST",
-                previous="",
-                ts_utc="2026-01-01T00:00:00Z",
-                source="paper",
-                correlation_id="upgrade-rollback-test",
-            )
-        )
+        signed_autonomy(store, "autonomous-paper", datetime(2026, 1, 1, tzinfo=UTC))
         bounds = load_bounds()
 
         record_active_set(

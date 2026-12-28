@@ -11,8 +11,9 @@ operator edit is needed before row 1 can hold.
 Fail closed: preconditions 5 and 6 read the wallet allowlist and the notional cap
 from the passed settings object when one is given, else from the caller kwargs.
 Both default to empty or unset, so both report unmet. Precondition 7 verifies the
-human confirmation record (HMAC binding, config hash, expiry) and stays unmet
-when ``PUMPGROK_CONFIRMATION_KEY`` is unavailable to the gate. Precondition 9
+human confirmation record (Ed25519 SSHSIG over the canonical go-live message,
+config hash, expiry) and stays unmet when no operator public key is pinned.
+Precondition 9
 folds halt, kill-switch and breaker state through the read-only
 ``ledger.stop_state`` reader (an injected store, or the root paper ledger
 file) and stays unmet when that state is unreadable. Precondition 8 resolves
@@ -29,10 +30,7 @@ for stop state.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import hashlib
-import hmac
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -42,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from pumpgrok.core.idempotency import canonical_json
+from pumpgrok.core.operator_authority import OperatorAuthorityError, verify_message
 from pumpgrok.core.units import LAMPORTS_PER_SOL
 from pumpgrok.ledger.paths import DESK_DATA_DIR, PAPER_LEDGER_PATH, SERVE_LEDGER_PATH
 from pumpgrok.ledger.stop_state import STOP_ROW_TYPES, no_active_stop
@@ -228,7 +227,7 @@ class LiveGate:
         current settings via ``config_hash``. Fail closed on every defect;
         without the key in the gate's environment the row can never be met.
         """
-        problem, body = self._verified_body(path)
+        problem, body = self._verified_body(path, now=now)
         if problem is None and body is not None:
             problem = self._confirmation_problem(body, now=now)
         if problem is not None or body is None:
@@ -240,36 +239,15 @@ class LiveGate:
             f"expires {body['expires_at']}",
         )
 
-    def _verified_body(self, path: Path) -> tuple[str | None, dict[str, Any] | None]:
-        """Load the record and verify its HMAC; a problem string, or the body."""
-        problem: str | None = None
-        body: dict[str, Any] | None = None
-        record: Any = None
-        key = self._environ.get("PUMPGROK_CONFIRMATION_KEY", "")
-        if not path.exists():
-            problem = "var/live_confirmation.json missing"
-        elif not key:
-            problem = (
-                "confirmation record present but PUMPGROK_CONFIRMATION_KEY is not "
-                "available to the gate; signature cannot be verified"
-            )
-        if problem is None:
-            try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                problem = f"confirmation record unreadable: {type(exc).__name__}"
-        if problem is None and not isinstance(record, dict):
-            problem = "confirmation record is not a JSON object"
-        if problem is None and isinstance(record, dict):
-            signature = record.get("signature")
-            if not isinstance(signature, str) or not signature:
-                problem = "confirmation record carries no signature"
-            else:
-                body = {name: value for name, value in record.items() if name != "signature"}
-                problem = _signature_problem(key, body, signature)
-                if problem is not None:
-                    body = None
-        return (problem, body)
+    def _verified_body(self, path: Path, *, now: str) -> tuple[str | None, dict[str, Any] | None]:
+        """Load the record and verify its SSHSIG; a problem string, or the body."""
+        moment = _parse_ts(now)
+        problem, record = _read_confirmation(path)
+        if problem is not None or record is None:
+            return (problem, None)
+        if moment is None:
+            return ("gate clock value is unparsable; signature cannot be checked", None)
+        return _verify_confirmation(record, moment)
 
     def _confirmation_problem(self, body: dict[str, Any], *, now: str) -> str | None:
         """First field problem on an HMAC-verified confirmation body, else None."""
@@ -312,20 +290,6 @@ class LiveGate:
         ).hexdigest()
 
 
-def _signature_problem(key: str, body: dict[str, Any], signature: str) -> str | None:
-    """Verify the writer's HMAC over ``canonical_json(body)``; a problem or None."""
-    try:
-        expected = hmac.new(
-            key.encode("utf-8"), canonical_json(body).encode("utf-8"), hashlib.sha256
-        ).digest()
-        actual = base64.b64decode(signature.encode("ascii"), validate=True)
-    except (TypeError, ValueError, binascii.Error) as exc:
-        return f"confirmation record signature is malformed: {type(exc).__name__}"
-    if not hmac.compare_digest(actual, expected):
-        return "confirmation record signature does not verify"
-    return None
-
-
 def _jsonable(value: Any) -> Any:
     """Mirror of ``cli/validators._jsonable`` (kept local: no cli import cycle).
 
@@ -338,6 +302,48 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_jsonable(item) for item in value]
     return value
+
+
+def _read_confirmation(path: Path) -> tuple[str | None, dict[str, Any] | None]:
+    if not path.exists():
+        return ("var/live_confirmation.json missing", None)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return (f"confirmation record unreadable: {type(exc).__name__}", None)
+    if not isinstance(record, dict):
+        return ("confirmation record is not a JSON object", None)
+    return (None, record)
+
+
+def _verify_confirmation(
+    record: dict[str, Any], moment: datetime
+) -> tuple[str | None, dict[str, Any] | None]:
+    message = record.get("signed_message")
+    signature = record.get("signature")
+    if not isinstance(message, str) or not isinstance(signature, str) or not signature:
+        return ("confirmation record carries no signature", None)
+    try:
+        verified = verify_message(message, signature, now=moment)
+    except OperatorAuthorityError as exc:
+        return (str(exc), None)
+    body = {
+        name: value for name, value in record.items() if name not in ("signature", "signed_message")
+    }
+    if _go_live_mismatch(body, verified):
+        return ("confirmation record does not match the signed message", None)
+    return (None, body)
+
+
+def _go_live_mismatch(body: dict[str, Any], verified: Any) -> bool:
+    fields = verified.fields
+    return not (
+        verified.action == "go_live"
+        and str(body.get("config_hash", "")) == str(fields["config_hash"])
+        and str(body.get("notional_cap_lamports", "")) == str(fields["notional_cap_lamports"])
+        and str(body.get("expires_at", "")) == str(fields["expires_at"])
+        and str(body.get("confirmed_by", "")) == str(verified.approved_by)
+    )
 
 
 def _parse_ts(raw: str) -> datetime | None:

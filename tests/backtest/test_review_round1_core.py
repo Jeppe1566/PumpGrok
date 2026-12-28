@@ -12,11 +12,13 @@ clock.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from operator_harness import signed_autonomy
 from pumpgrok.backtest.equity import equity_lamports
 from pumpgrok.backtest.evaluate import (
     CandidateParams,
@@ -27,7 +29,6 @@ from pumpgrok.backtest.evaluate import (
 )
 from pumpgrok.backtest.harness import run_search
 from pumpgrok.backtest.metrics import MetricsReport
-from pumpgrok.ledger.autonomy import autonomy_rows
 from pumpgrok.ledger.reducer import initial_state, reduce
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.replay.fixtures import event_epoch, load_dataset
@@ -64,16 +65,7 @@ def _report() -> MetricsReport:
 def _autonomous_store(path: Path) -> LedgerStore:
     """A temp ledger reading as autonomous-paper for the gate."""
     store = LedgerStore(str(path))
-    store.append_batch(
-        autonomy_rows(
-            "autonomous-paper",
-            "human:ROUND1-TEST",
-            previous="",
-            ts_utc=TS,
-            source="paper",
-            correlation_id="round1-gate",
-        )
-    )
+    signed_autonomy(store, "autonomous-paper", datetime(2026, 1, 1, tzinfo=UTC))
     return store
 
 

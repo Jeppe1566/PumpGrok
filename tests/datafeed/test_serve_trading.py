@@ -35,19 +35,20 @@ import hashlib
 import json
 import struct
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from operator_harness import signed_autonomy
 from pumpgrok.config.sections.engine import ExitsSettings
 from pumpgrok.core.risk_budget import RiskBudget
 from pumpgrok.datafeed import feed_loop
 from pumpgrok.datafeed.logs import PUMP_PROGRAM_ID
 from pumpgrok.datafeed.transport import WebsocketSession
-from pumpgrok.ledger.autonomy import autonomy_rows
 from pumpgrok.ledger.store import LedgerStore
-from pumpgrok.replay.clock import WallClock, format_ts_utc
+from pumpgrok.replay.clock import WallClock
 from pumpgrok.risk.limits import EngineLimits
 
 _PORTAL_URL = "wss://portal.example.invalid/api/data"
@@ -400,15 +401,7 @@ def _operator_ledger(path: Path, policy: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     store = LedgerStore(path)
     try:
-        for row in autonomy_rows(
-            policy,
-            "human:Ove",
-            previous="manual-ticket",
-            ts_utc=format_ts_utc(1_767_225_600.0),
-            source="paper",
-            correlation_id="serve-trading-test",
-        ):
-            store.append(**row)
+        signed_autonomy(store, policy, datetime.fromtimestamp(1_767_225_600.0, UTC))
     finally:
         store.close()
     return path

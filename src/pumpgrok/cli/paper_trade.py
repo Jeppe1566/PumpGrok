@@ -22,11 +22,11 @@ from pydantic import ValidationError
 
 from pumpgrok.cli.codes import EXIT_CONFIG, EXIT_LIVE, EXIT_OK
 from pumpgrok.cli.errors import _refuse_forbidden_seat, _say, _tool_error
-from pumpgrok.cli.validators import size_sol_to_lamports
+from pumpgrok.cli.validators import _utc_now, size_sol_to_lamports
 from pumpgrok.cli.wiring import _run_wired
 from pumpgrok.config.settings import Settings
 from pumpgrok.core.adapter import OrderRequest, Side
-from pumpgrok.core.approvals import ApprovalRecord
+from pumpgrok.core.approvals import ApprovalRecord, signed_payload_trusted
 from pumpgrok.core.errors import OrderRejectedError, OrderUnknownError, PumpgrokError
 from pumpgrok.core.ids import IdFactory
 from pumpgrok.core.tool import Tool, ToolOutput
@@ -245,10 +245,12 @@ def _load_approval(approval_id: str) -> ApprovalRecord | None:
     store = LedgerStore(str(PAPER_LEDGER_PATH))
     try:
         payload = _latest_payload(store, approval_id)
+        if payload is None or bool(payload.get("consumed", False)):
+            return None
+        if not signed_payload_trusted(payload, now=_utc_now(), store=store):
+            return None
     finally:
         store.close()
-    if payload is None or bool(payload.get("consumed", False)):
-        return None
     try:
         return _record_from(approval_id, payload)
     except ValueError:

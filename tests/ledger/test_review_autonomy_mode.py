@@ -6,9 +6,11 @@ A seat can append journal text through journal.append. Text such as
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
-from pumpgrok.ledger.autonomy import autonomy_rows, read_autonomy
+from operator_harness import signed_autonomy
+from pumpgrok.ledger.autonomy import read_autonomy
 from pumpgrok.ledger.store import LedgerStore
 
 _TS = "2026-01-01T00:00:00.000001Z"
@@ -36,17 +38,6 @@ def _store(tmp_path: Path) -> LedgerStore:
     return LedgerStore(tmp_path / "ledger.sqlite")
 
 
-def _operator_change(policy: str, ts_utc: str) -> list[dict[str, object]]:
-    return autonomy_rows(
-        policy,
-        "human:alice",
-        previous="manual-ticket",
-        ts_utc=ts_utc,
-        source="paper",
-        correlation_id="desk",
-    )
-
-
 def test_unset_ledger_defaults_to_manual_ticket(tmp_path: Path) -> None:
     store = _store(tmp_path)
     try:
@@ -67,7 +58,7 @@ def test_seat_journal_text_cannot_enable_autonomous_paper(tmp_path: Path) -> Non
 def test_seat_journal_text_cannot_override_operator_level(tmp_path: Path) -> None:
     store = _store(tmp_path)
     try:
-        store.append_batch(_operator_change("autonomous-paper", _TS))
+        signed_autonomy(store, "autonomous-paper", datetime(2026, 1, 1, tzinfo=UTC))
         assert read_autonomy(store) == "autonomous-paper"
         store.append(**_seat_journal_note("autonomy manual-ticket by human:bob", "seat-2"))
         assert read_autonomy(store) == "autonomous-paper"
@@ -78,8 +69,8 @@ def test_seat_journal_text_cannot_override_operator_level(tmp_path: Path) -> Non
 def test_operator_change_is_honoured_and_last_wins(tmp_path: Path) -> None:
     store = _store(tmp_path)
     try:
-        store.append_batch(_operator_change("autonomous-paper", "2026-01-01T00:00:01.000001Z"))
-        store.append_batch(_operator_change("manual-ticket", "2026-01-01T00:00:02.000001Z"))
+        signed_autonomy(store, "autonomous-paper", datetime(2026, 1, 1, 0, 0, 1, tzinfo=UTC))
+        signed_autonomy(store, "manual-ticket", datetime(2026, 1, 1, 0, 0, 2, tzinfo=UTC))
         assert read_autonomy(store) == "manual-ticket"
     finally:
         store.close()

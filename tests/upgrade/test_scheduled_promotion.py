@@ -12,18 +12,20 @@ The real config/upgrade_space.toml is never read here.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 
+from operator_harness import signed_autonomy
 from pumpgrok.backtest.divergence import check
 from pumpgrok.backtest.harness import HarnessResult
 from pumpgrok.backtest.metrics import MetricsReport
 from pumpgrok.backtest.trials import MAX_ELIGIBLE_TRIALS
 from pumpgrok.cli import promotion
 from pumpgrok.ledger.active_set import read_active_set
-from pumpgrok.ledger.autonomy import autonomy_rows, read_autonomy
+from pumpgrok.ledger.autonomy import read_autonomy
 from pumpgrok.ledger.paths import PAPER_LEDGER_PATH
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.replay.clock import FixtureClock, format_ts_utc
@@ -89,17 +91,8 @@ def _declared(tmp_path, text: str = TWO_TEXT) -> tuple:
 
 
 def _grant_autonomy(store: LedgerStore) -> None:
-    """Record a human autonomous-paper level, then confirm the reader sees it."""
-    store.append_batch(
-        autonomy_rows(
-            "autonomous-paper",
-            "human:SCHED-TEST",
-            previous="",
-            ts_utc="2026-01-01T00:00:00Z",
-            source="paper",
-            correlation_id="upgrade-scheduled-test",
-        )
-    )
+    """Record a signed autonomous-paper level, then confirm the reader sees it."""
+    signed_autonomy(store, "autonomous-paper", datetime(2026, 1, 1, tzinfo=UTC))
     assert read_autonomy(store) == "autonomous-paper"
 
 

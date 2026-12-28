@@ -33,16 +33,47 @@ import sqlite3
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from pumpgrok.core.adapter import OrderRequest
-from pumpgrok.core.approvals import ApprovalRecord
+from pumpgrok.core.approvals import ApprovalRecord, require_signed_approval
 from pumpgrok.core.ids import Clock
+from pumpgrok.core.operator_authority import OperatorAuthorityError
 from pumpgrok.ledger.store import LedgerStore
 from pumpgrok.risk.alert_channel import AlertChannel, EmptyAlertChannel
 
 log = logging.getLogger(__name__)
+
+
+def _require_human_clear(approval: ApprovalRecord) -> str:
+    """The human label, or ClearRefused when the approval is not a human clear."""
+    by = approval.approved_by
+    seat_shaped = not by.removeprefix("human:").strip() or SEAT_RE.match(by.removeprefix("human:"))
+    if not by.startswith("human:") or seat_shaped:
+        raise ClearRefused(f"clear must come from a human, got {by!r}")
+    if approval.kind != "killswitch_clear":
+        raise ClearRefused(f"clear needs a killswitch_clear approval, got {approval.kind!r}")
+    return by
+
+
+def _require_clear_signature(
+    approval: ApprovalRecord, reason: str, ts_utc: str, store: LedgerStore
+) -> None:
+    """Refuse a killswitch clear that is not a fresh signature over ``reason``."""
+    try:
+        verified = require_signed_approval(
+            approval,
+            action="killswitch_clear",
+            now=datetime.fromisoformat(ts_utc.replace("Z", "+00:00")),
+            store=store,
+        )
+    except (OperatorAuthorityError, ValueError) as exc:
+        raise ClearRefused(str(exc)) from exc
+    if verified.fields["reason"] != reason:
+        raise ClearRefused("killswitch clear signature does not match the reason")
+
 
 #: Exact alert command shape (T-04-10): ``KILL`` head, optional ``FLATTEN``
 #: flag, mandatory reason. Bare ``KILL``, ``KILLX`` and lowercase are ignored.
@@ -458,15 +489,10 @@ class KillSwitch:
         Both rows land in one atomic batch: a duplicate clear key is an
         explicit refusal ("already cleared, re-poll"), never a false success.
         """
-        by = approval.approved_by
-        if (
-            not by.startswith("human:")
-            or not by.removeprefix("human:").strip()
-            or SEAT_RE.match(by.removeprefix("human:"))
-        ):
-            raise ClearRefused(f"clear must come from a human, got {by!r}")
-        if approval.kind != "killswitch_clear":
-            raise ClearRefused(f"clear needs a killswitch_clear approval, got {approval.kind!r}")
+        by = _require_human_clear(approval)
+        if self._store is None:
+            raise ClearRefused("no ledger bound")
+        _require_clear_signature(approval, reason, ts_utc, self._store)
         live = [source for source in self.live_sources() if source != "file"]
         if live:
             raise ClearRefused(f"live sources still set: {','.join(live)}")
@@ -516,6 +542,10 @@ class KillSwitch:
                 "exit_rule_id": approval.exit_rule_id or "",
                 "raw_message": reason,
                 "consumed": True,
+                "signed_message": approval.signed_message,
+                "signature": approval.signature,
+                "nonce": approval.nonce,
+                "expires_at": approval.expires_at,
             },
         }
         if self._store.by_key(str(cleared["idempotency_key"])) is not None:

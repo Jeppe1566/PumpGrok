@@ -24,6 +24,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pumpgrok.core.operator_authority import (
+    OperatorAuthorityError,
+    VerifiedMessage,
+    verify_message,
+)
 from pumpgrok.core.units import sol_to_lamports
 
 if TYPE_CHECKING:
@@ -63,10 +68,15 @@ class ApprovalRecord(BaseModel):
     token_units: int | None = Field(default=None, gt=0)
     max_slippage_bps: int | None = None
     exit_rule_id: str | None = None
-    approved_by: str  # 'human:<name>' for human kinds; 'risk_engine' for autonomous_paper
+    approved_by: str  # 'human:<fingerprint>' for human kinds; 'risk_engine' for autonomous_paper
     raw_message: str
     at: datetime  # Clock time (R27)
     consumed: bool = False  # single-send: one approval, one order
+    #: OpenSSH SSHSIG armor and the canonical message it covers. Empty means unsigned.
+    signed_message: str = ""
+    signature: str = ""
+    nonce: str = ""
+    expires_at: str = ""
 
     HUMAN_KINDS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -237,5 +247,111 @@ def record_human_approval(
             "exit_rule_id": record.exit_rule_id or "",
             "raw_message": record.raw_message,
             "consumed": False,
+            "signed_message": record.signed_message,
+            "signature": record.signature,
+            "nonce": record.nonce,
+            "expires_at": record.expires_at,
         },
     )
+
+
+_TICKET_KINDS = frozenset({"human_buy", "human_sell"})
+_SIGNED_KINDS = frozenset(
+    {"human_buy", "human_sell", "exit_rule", "killswitch_clear", "halt_clear", "live_gate"}
+)
+
+
+def signature_payload(record: ApprovalRecord) -> dict[str, str]:
+    """The signature columns every ApprovalRecorded row stores."""
+    return {
+        "signed_message": record.signed_message,
+        "signature": record.signature,
+        "nonce": record.nonce,
+        "expires_at": record.expires_at,
+    }
+
+
+def _nonce_ids(store: LedgerStore, nonce: str) -> set[str]:
+    found: set[str] = set()
+    for event in store.read(types=["ApprovalRecorded"], limit=None):
+        payload = event.get("payload")
+        if isinstance(payload, dict) and payload.get("nonce") == nonce:
+            found.add(str(payload.get("id", "")))
+    return found
+
+
+def require_signed_approval(
+    record: ApprovalRecord, *, action: str, now: datetime, store: LedgerStore
+) -> VerifiedMessage:
+    """Refuse an operator approval whose signature does not verify or was reused."""
+    if record.kind not in _SIGNED_KINDS:
+        raise OperatorAuthorityError("this approval kind is not an operator signature")
+    if not record.signed_message or not record.signature:
+        raise OperatorAuthorityError("approval has no signature")
+    verified = verify_message(record.signed_message, record.signature, now=now)
+    if verified.action != action:
+        raise OperatorAuthorityError("signature action does not match the approval")
+    if verified.approved_by != record.approved_by:
+        raise OperatorAuthorityError("approved_by does not match the signature")
+    if record.nonce != verified.nonce or record.expires_at != verified.fields["expires_at"]:
+        raise OperatorAuthorityError("approval nonce or expiry does not match the signature")
+    owners = _nonce_ids(store, verified.nonce)
+    owners.discard(record.id)
+    if owners or store.by_key(f"operator-sig|{verified.nonce}") is not None:
+        raise OperatorAuthorityError("nonce has already been used")
+    return verified
+
+
+def signed_payload_trusted(payload: dict[str, Any], *, now: datetime, store: LedgerStore) -> bool:
+    """True when a stored human approval still verifies. Unsigned rows are not approved."""
+    kind = str(payload.get("kind", ""))
+    message = payload.get("signed_message")
+    signature = payload.get("signature")
+    trusted = (
+        kind in _SIGNED_KINDS
+        and isinstance(message, str)
+        and bool(message)
+        and isinstance(signature, str)
+        and bool(signature)
+    )
+    verified: VerifiedMessage | None = None
+    if trusted and isinstance(message, str) and isinstance(signature, str):
+        try:
+            verified = verify_message(message, signature, now=now)
+        except OperatorAuthorityError:
+            trusted = False
+    if trusted and verified is not None:
+        trusted = (
+            payload.get("nonce") == verified.nonce
+            and payload.get("expires_at") == verified.fields["expires_at"]
+            and payload.get("approved_by") == verified.approved_by
+            and _payload_matches_action(kind, payload, verified)
+            and len(_nonce_ids(store, verified.nonce)) <= 1
+            and store.by_key(f"operator-sig|{verified.nonce}") is None
+        )
+    return trusted
+
+
+def _same(payload: dict[str, Any], key: str, expected: str) -> bool:
+    return str(payload.get(key, "")) == expected
+
+
+def _payload_matches_action(kind: str, payload: dict[str, Any], verified: VerifiedMessage) -> bool:
+    fields = verified.fields
+    if kind in _TICKET_KINDS or kind == "exit_rule":
+        side = "buy" if kind == "human_buy" else "sell"
+        return (
+            verified.action == "ticket"
+            and fields["side"] == side
+            and _same(payload, "ticket_id", fields["ticket_id"])
+            and _same(payload, "mint", fields["mint"])
+            and _same(payload, "size_lamports", fields["size_lamports"])
+            and _same(payload, "max_slippage_bps", fields["max_slippage_bps"])
+        )
+    if kind == "live_gate":
+        return verified.action == "go_live" and _same(
+            payload, "size_lamports", fields["notional_cap_lamports"]
+        )
+    if kind in ("halt_clear", "killswitch_clear"):
+        return verified.action == kind and fields["reason"] == str(payload.get("raw_message", ""))
+    return False

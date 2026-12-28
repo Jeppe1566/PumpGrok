@@ -13,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from execution.replay_support import replay_authority, tick
+from operator_harness import sign_clear
 from pumpgrok.core.adapter import OrderRequest
 from pumpgrok.core.approvals import ApprovalRecord
 from pumpgrok.core.errors import OrderRejectedError, OrderUnknownError
@@ -153,13 +154,17 @@ def _position(store: LedgerStore, clock: FixtureClock, mint: str, units: int) ->
 
 
 def _clear_approval(clock: FixtureClock, ids: IdFactory, by: str) -> ApprovalRecord:
-    return ApprovalRecord(
+    record = ApprovalRecord(
         id=f"apr-{ids.ulid()}",
         kind="killswitch_clear",
         approved_by=by,
-        raw_message="clearing",
+        raw_message="all clear",
         at=datetime.fromtimestamp(clock.now(), UTC),
     )
+    if not by.startswith("human:"):
+        return record
+
+    return sign_clear(record, "all clear", action="killswitch_clear")
 
 
 @pytest.mark.parametrize("source", ["env_at_start", "file", "alert"])

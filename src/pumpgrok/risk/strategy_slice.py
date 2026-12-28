@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pumpgrok.core.operator_authority import OperatorAuthorityError, verify_message
 from pumpgrok.core.risk_budget import RiskBudget
 from pumpgrok.ledger.reducer import PositionView
 from pumpgrok.strategies.base import STRATEGY_IDS
@@ -139,34 +141,48 @@ def spent_from_ledger(store: LedgerStore, strategy_id: str) -> int:
     return spent
 
 
-def _verdict_texts(store: LedgerStore) -> list[str]:
-    texts: list[str] = []
-    for event in store.read(types=["JournalNote"], limit=None):
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        if str(payload.get("note_kind", "")) != "verdict":
-            continue
-        texts.append(str(payload.get("text", "")))
-    return texts
+def _at(ts_utc: str) -> datetime:
+    return datetime.fromisoformat(ts_utc.replace("Z", "+00:00"))
+
+
+def _signed_clear(strategy_id: str, refs: object, *, now: datetime) -> bool:
+    """True when ``refs`` holds a strategy_kill clear signature for this id."""
+    if not isinstance(refs, list) or len(refs) < 2:
+        return False
+    message, signature = refs[0], refs[1]
+    if not isinstance(message, str) or not isinstance(signature, str) or not signature:
+        return False
+    try:
+        verified = verify_message(message, signature, now=now)
+    except OperatorAuthorityError:
+        return False
+    return (
+        verified.action == "strategy_kill"
+        and verified.fields.get("strategy") == strategy_id
+        and verified.fields.get("decision") == "clear"
+    )
 
 
 def killed_strategies(store: LedgerStore) -> set[str]:
     """Strategy ids currently killed, replayed from ledger verdict rows.
 
-    A ``KILL`` row kills; a later ``CLEAR`` row for the same strategy
-    un-kills. Rows are read from the ledger on every call, so a restart
-    still blocks buys for a killed strategy.
+    A ``KILL`` row kills. A later ``CLEAR`` row un-kills only when its
+    ``refs`` carry a signature over that strategy. An unsigned clear is ignored.
     """
     killed: set[str] = set()
-    for text in _verdict_texts(store):
+    for event in store.read(types=["JournalNote"], limit=None):
+        payload = event.get("payload")
+        if not isinstance(payload, dict) or str(payload.get("note_kind", "")) != "verdict":
+            continue
+        text = str(payload.get("text", ""))
         if text.startswith(STRATEGY_KILL_RE_PREFIX):
             name = text[len(STRATEGY_KILL_RE_PREFIX) :].split(" ", 1)[0]
             if name:
                 killed.add(name)
         elif text.startswith(STRATEGY_CLEAR_RE_PREFIX):
             name = text[len(STRATEGY_CLEAR_RE_PREFIX) :].split(" ", 1)[0]
-            killed.discard(name)
+            if name and _signed_clear(name, payload.get("refs"), now=_at(str(event["ts_utc"]))):
+                killed.discard(name)
     return killed
 
 
@@ -203,17 +219,20 @@ def clear_strategy_kill(
     ts_utc: str,
     approved_by: str,
     approval_id: str,
+    signed_message: str = "",
+    signature: str = "",
     source: str = "paper",
     correlation_id: str = "desk",
 ) -> None:
-    """Clear a strategy kill; requires a human approval record (T-17-02).
+    """Clear a strategy kill; requires a signed strategy_kill message (T-17-02).
 
-    No engine path, timer, or auto-clear calls this: the caller must supply
-    an approval recorded by a human (``human:<name>``). A non-human clear
-    raises ValueError and writes nothing.
+    No engine path, timer, or auto-clear calls this. A label that does not
+    start with ``human:``, or a signature that does not verify, writes nothing.
     """
     if not isinstance(approved_by, str) or not approved_by.startswith("human:"):
         raise ValueError(f"strategy kill clear must come from a human, got {approved_by!r}")
+    if not _signed_clear(strategy_id, [signed_message, signature], now=_at(ts_utc)):
+        raise ValueError("strategy kill clear signature does not verify")
     if store.by_key(f"consumed|{approval_id}") is not None:
         raise ValueError(f"kill-clear approval {approval_id} is already consumed")
     store.append(
@@ -227,7 +246,7 @@ def clear_strategy_kill(
             "seat": "bot-02-risk",
             "note_kind": "verdict",
             "text": f"{STRATEGY_CLEAR_RE_PREFIX}{strategy_id} by={approved_by}",
-            "refs": [],
+            "refs": [signed_message, signature],
         },
     )
     store.append(
