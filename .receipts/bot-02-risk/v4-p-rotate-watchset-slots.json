@@ -1,5 +1,5 @@
 {
-  "task_id": "rotate-watchset-slots",
+  "task_id": "v4-p-rotate-watchset-slots",
   "bot": "bot-02-risk",
   "branch": "bot-02-risk/rotate-watchset-slots",
   "approved_by": "human:operator (owner request 2026-12-28: keep live serve admitting new pump.fun launches by rotating the watch set, never evicting open positions)",
