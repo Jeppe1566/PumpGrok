@@ -346,19 +346,33 @@ class WebsocketSession:
             except Exception as exc:
                 log.warning("websocket session close failed (%s)", type(exc).__name__)
 
+    async def _read_socket(self) -> bool:
+        """Drain the current socket until it ends. True when any frame arrived."""
+        if self._socket is None:
+            raise ConnectionError("websocket socket missing")
+        stream = self._socket.__aiter__()
+        saw_frame = False
+        while True:
+            try:
+                message = await anext(stream)
+            except StopAsyncIteration:
+                return saw_frame
+            await self._dispatch(message)
+            saw_frame = True
+
     async def _read(self) -> None:
         delay = BACKOFF_INITIAL_S
         try:
             while not self._closed:
                 failure: BaseException | None = None
+                if self._socket is None:
+                    # A failed reconnect tears the socket down and leaves
+                    # ``_socket`` as None. Reading it would raise AttributeError
+                    # and spam the log; recover again on the existing backoff.
+                    delay = await self._recover(ConnectionError("websocket socket missing"), delay)
+                    continue
                 try:
-                    stream = self._socket.__aiter__()
-                    while True:
-                        try:
-                            message = await anext(stream)
-                        except StopAsyncIteration:
-                            break
-                        await self._dispatch(message)
+                    if await self._read_socket():
                         # A live frame proves the connection healthy: the
                         # next drop starts the backoff from the initial delay
                         # again (the SourceSupervisor stable-span shape).
@@ -439,6 +453,8 @@ class WebsocketSession:
         the ack (the PR #176 semantics, preserved across the reconnect).
         """
         async with self._send_lock:
+            if self._socket is None:
+                raise ConnectionError("websocket socket missing")
             stream = self._socket.__aiter__()
             for frame, is_response in list(self._subscriptions):
                 await self._socket.send(json.dumps(frame))

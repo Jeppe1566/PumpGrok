@@ -367,6 +367,9 @@ def _make_trader_handler(
     exit_box: dict[str, Any],
     order_box: dict[str, Any] | None = None,
     held_buys: dict[str, tuple[str, int]] | None = None,
+    *,
+    watch_box: dict[str, WatchSet] | None = None,
+    pending_mints: set[str] | None = None,
 ) -> Callable[[Event], Awaitable[None]]:
     """Build the serve's bus handler: curve ticks drive the trading desk.
 
@@ -394,6 +397,8 @@ def _make_trader_handler(
     order.setdefault("last_tick_ts", None)
     order.setdefault("dropped_out_of_order", 0)
     held: dict[str, tuple[str, int]] = held_buys if held_buys is not None else {}
+    watches: dict[str, WatchSet] = watch_box if watch_box is not None else {}
+    pending: set[str] = pending_mints if pending_mints is not None else set()
     drive_lock = asyncio.Lock()
 
     async def _trade_on_tick(event: Event) -> None:
@@ -441,18 +446,75 @@ def _make_trader_handler(
                 f"strategy drive failed for {mint}: {exc}",
             )
             return
-        await _route_intents(desk, intents, held)
+        watch = watches.get("watch")
+        await _route_intents(desk, intents, held, watch=watch, pending_mints=pending)
         if root is not None:
             await _run_exit_cycle(desk, root, exit_box, tick.ts)
             await _release_closed_buys(desk, root, held)
+            try:
+                open_mints = {position.mint for position in await root.adapter.positions()}
+            except Exception:
+                open_mints = set()
+            pending.difference_update(mint for mint in list(pending) if mint in open_mints)
+        await _sync_watch_protection(watch, root, pending)
 
     return _trade_on_tick
+
+
+async def _bind_serve_watch(
+    watch_box: dict[str, WatchSet],
+    root: LivePaperRoot,
+    pending_mints: set[str],
+) -> tuple[WatchSet, MintBook, Callable[[], Awaitable[None]]]:
+    """Create the serve watch set, pin current holdings, and return a protect hook."""
+    watch = WatchSet(max_watched_mints=WATCH_CAPACITY)
+    watch_box["watch"] = watch
+    mintbook = MintBook(watch=watch)
+    await _sync_watch_protection(watch, root, pending_mints)
+
+    async def protect_watch() -> None:
+        await _sync_watch_protection(watch, root, pending_mints)
+
+    return watch, mintbook, protect_watch
+
+
+async def _sync_watch_protection(
+    watch: WatchSet | None,
+    root: LivePaperRoot | None,
+    pending_mints: set[str],
+) -> None:
+    """Pin open positions and pending buys; fail closed if positions cannot be read.
+
+    Rotation must never evict a mint the desk still holds or is still filling.
+    When the position read fails, every currently watched mint is pinned so a
+    later launch cannot rotate a possible holding out of the set.
+    """
+    if watch is None:
+        return
+    protected = set(pending_mints)
+    if root is not None:
+        try:
+            for position in await root.adapter.positions():
+                protected.add(position.mint)
+        except Exception:
+            log.warning("watch protection could not read positions; pinning the current watch set")
+            for mint in (*watch.held, *watch.candidates):
+                watch.pin(mint)
+            return
+    for mint in list(watch.held):
+        if mint not in protected:
+            watch.unpin(mint)
+    for mint in protected:
+        watch.pin(mint)
 
 
 async def _route_intents(
     desk: LivePaperDesk,
     intents: list[Intent],
     held_buys: dict[str, tuple[str, int]] | None = None,
+    *,
+    watch: WatchSet | None = None,
+    pending_mints: set[str] | None = None,
 ) -> None:
     """Route each intent through the desk's router as the buy seat; never raise.
 
@@ -465,7 +527,12 @@ async def _route_intents(
     leaves the open-position set.
     """
     held = held_buys if held_buys is not None else {}
+    pending = pending_mints if pending_mints is not None else set()
     for intent in intents:
+        if intent.side == "buy":
+            pending.add(intent.mint)
+            if watch is not None:
+                watch.pin(intent.mint)
         try:
             # Placement is the sniper seat's paper write: the adapter's
             # risk evaluation reads the calling seat, and buys may only
@@ -475,6 +542,7 @@ async def _route_intents(
                 result = await desk.router.route(intent)
         except Exception as exc:  # never raise out of the serve drive
             if intent.side == "buy" and _proven_non_fill(exc):
+                pending.discard(intent.mint)
                 _release_buy_slice(desk, intent)
                 _journal_serve_refusal(desk.store, desk.clock, intent, f"place rejected: {exc}")
             else:
@@ -483,6 +551,7 @@ async def _route_intents(
         if intent.side != "buy":
             continue
         if result.status == "refused":
+            pending.discard(intent.mint)
             _release_buy_slice(desk, intent)
             continue
         if result.status != "placed" or result.ticket_id is None:
@@ -971,6 +1040,30 @@ async def _subscribe_with_retry(
             delay = min(delay * BACKOFF_FACTOR, BACKOFF_MAX_S)
 
 
+def _serve_rpc(
+    *,
+    endpoint: str,
+    portal_url: str,
+    transport: ReadTransport,
+    clock: Clock,
+    rpc_api_key: SecretStr | None,
+    session_factory: Callable[[str], feed_transport.WebsocketSession] | None,
+) -> tuple[feed_transport.RoutedReadTransport, RecordingJsonRpc]:
+    """Build the serve's routed websocket transport and recording RPC wrapper."""
+    factory = _serve_session_factory(
+        endpoint=endpoint,
+        clock=clock,
+        rpc_api_key=rpc_api_key,
+        session_factory=session_factory,
+    )
+    routed = feed_transport.RoutedReadTransport(
+        http=transport,
+        portal=factory(portal_url),
+        logs=factory(_ws_url(endpoint)),
+    )
+    return routed, RecordingJsonRpc(endpoint, routed, None, clock)
+
+
 async def _serve(
     *,
     endpoint: str,
@@ -1012,18 +1105,14 @@ async def _serve(
     machinery, composed over live curves instead of fixture curves.
     """
     portal_url = portal_ws_url if portal_ws_url is not None else _ws_url(endpoint)
-    factory = _serve_session_factory(
+    routed, rpc = _serve_rpc(
         endpoint=endpoint,
+        portal_url=portal_url,
+        transport=transport,
         clock=clock,
         rpc_api_key=rpc_api_key,
         session_factory=session_factory,
     )
-    routed = feed_transport.RoutedReadTransport(
-        http=transport,
-        portal=factory(portal_url),
-        logs=factory(_ws_url(endpoint)),
-    )
-    rpc = RecordingJsonRpc(endpoint, routed, None, clock)
     autonomy = _operator_autonomy(operator_ledger_path)
     exit_settings = exits if exits is not None else ExitsSettings()
     desk_box: dict[str, LivePaperDesk] = {}
@@ -1033,6 +1122,8 @@ async def _serve(
     # the out-of-order drop counter (journal notes carry the same facts).
     order_box: dict[str, Any] = {"last_tick_ts": None, "dropped_out_of_order": 0}
     held_buys: dict[str, tuple[str, int]] = {}
+    watch_box: dict[str, WatchSet] = {}
+    pending_mints: set[str] = set()
 
     root = await build_live_paper_root(
         mode="paper",
@@ -1045,7 +1136,15 @@ async def _serve(
         limits=limits,
         max_age_s=max_age_s,
         max_observations=max_observations,
-        handler=_make_trader_handler(desk_box, root_box, exit_box, order_box, held_buys),
+        handler=_make_trader_handler(
+            desk_box,
+            root_box,
+            exit_box,
+            order_box,
+            held_buys,
+            watch_box=watch_box,
+            pending_mints=pending_mints,
+        ),
         autonomy=autonomy,
     )
     configure_serve_recorder(root.bridge.recorder, record_feed=record_feed, once=once)
@@ -1120,8 +1219,7 @@ async def _serve(
         )
         await root.bridge.bus.start()
         pinned = PinnedClock(clock)
-        watch = WatchSet(max_watched_mints=WATCH_CAPACITY)
-        mintbook = MintBook(watch=watch)
+        watch, mintbook, protect_watch = await _bind_serve_watch(watch_box, root, pending_mints)
         # One metadata book for the serve, shared by both feeds: the portal
         # feed deposits creation evidence, the logs feed deposits buyer
         # evidence and stamps it onto the ticks the recorder writes.
@@ -1153,6 +1251,7 @@ async def _serve(
                 bridge=root.bridge,
                 limiter=limiter,
                 metadata=metadata,
+                protect=protect_watch,
             )
             logs = LogsFeed(
                 boundary=root.boundary,

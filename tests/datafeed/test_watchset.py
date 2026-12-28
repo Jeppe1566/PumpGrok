@@ -1,4 +1,4 @@
-"""Watch set admission: held pins are never dropped; candidate overflow is counted."""
+"""Watch set admission: held pins are never dropped; full candidate sets rotate."""
 
 from __future__ import annotations
 
@@ -16,15 +16,31 @@ def test_pins_within_capacity_are_held_and_not_degraded() -> None:
     assert "H1" in watch
 
 
-def test_candidates_overflow_deterministically_and_are_counted() -> None:
+def test_candidates_rotate_the_stalest_mint_when_the_set_is_full() -> None:
     watch = WatchSet(max_watched_mints=2)
     assert watch.admit_candidate("C1") is True
     assert watch.admit_candidate("C2") is True
-    assert watch.admit_candidate("C3") is False
-    assert watch.admit_candidate("C4") is False
-    assert watch.candidates == ("C1", "C2")
-    assert watch.overflow == 2
+    assert watch.admit_candidate("C3") is True
+    assert watch.admit_candidate("C4") is True
+    assert watch.candidates == ("C3", "C4")
+    assert "C1" not in watch
+    assert "C2" not in watch
+    assert watch.overflow == 0
+    assert watch.rotated == 2
     assert watch.displaced == 0
+    assert watch.degraded is False
+
+
+def test_overflow_is_counted_only_when_every_slot_is_held() -> None:
+    watch = WatchSet(max_watched_mints=2)
+    assert watch.pin("H1") is True
+    assert watch.pin("H2") is True
+    assert watch.admit_candidate("C1") is False
+    assert watch.admit_candidate("C2") is False
+    assert watch.held == ("H1", "H2")
+    assert watch.candidates == ()
+    assert watch.overflow == 2
+    assert watch.rotated == 0
     assert watch.degraded is False
 
 
@@ -72,13 +88,13 @@ def test_held_capacity_refuses_impossible_admission_and_signals_degraded() -> No
 def test_release_frees_the_slot_and_never_evicts_held_coverage() -> None:
     watch = WatchSet(max_watched_mints=2)
     assert watch.pin("H1") is True
-    assert watch.admit_candidate("C1") is True
-    assert watch.admit_candidate("C2") is False
-    assert watch.held == ("H1",)
+    assert watch.pin("H2") is True
+    assert watch.admit_candidate("C1") is False
+    assert watch.held == ("H1", "H2")
     watch.release("H1")
     assert "H1" not in watch
-    assert watch.held == ()
-    assert watch.pin("H2") is True
+    assert watch.held == ("H2",)
+    assert watch.pin("H3") is True
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, 1.5, "2"])

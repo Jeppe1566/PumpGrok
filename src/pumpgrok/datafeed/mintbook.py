@@ -40,6 +40,11 @@ class MintBook:
     def held(self) -> tuple[str, ...]:
         return self._watch.held
 
+    @property
+    def last_evicted(self) -> str | None:
+        """The mint the watch set most recently rotated or displaced out."""
+        return self._watch.last_evicted
+
     def admit_created(self, mint: str, ts_utc: str) -> bool:
         """Watch a newly created mint. A repeated creation keeps its first record."""
         self._prune()
@@ -47,6 +52,14 @@ class MintBook:
             return True
         if not self._watch.admit_candidate(mint):
             return False
+        evicted = self._watch.last_evicted
+        if evicted is not None:
+            # Explicit release: drop the record and keep the book bounded.
+            # The portal/logs subscriptions are program-wide, so releasing
+            # the mint from the watch set is the unsubscribe: later trades
+            # for it are counted unwatched and never published.
+            self.release(evicted)
+        self._prune()
         self._records[mint] = MintRecord(mint=mint, stage=STAGE_CREATED, stage_ts_utc=ts_utc)
         return True
 
@@ -56,6 +69,7 @@ class MintBook:
         if mint not in self._watch:
             return False
         self._records[mint] = MintRecord(mint=mint, stage=STAGE_MIGRATED, stage_ts_utc=ts_utc)
+        self._watch.mark_dead(mint)
         return True
 
     def record(self, mint: str) -> MintRecord | None:

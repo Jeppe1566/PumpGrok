@@ -21,11 +21,24 @@ def test_admitted_creation_is_recorded_as_created() -> None:
 def test_overflowing_creation_leaves_no_record() -> None:
     watch = WatchSet(max_watched_mints=1)
     book = MintBook(watch=watch)
-    assert book.admit_created("M1", TS) is True
+    assert watch.pin("H1") is True
     assert book.admit_created("M2", TS) is False
     assert book.record("M2") is None
-    assert len(book) == 1
+    assert len(book) == 0
     assert watch.overflow == 1
+
+
+def test_rotation_releases_the_evicted_record_and_admits_the_new_mint() -> None:
+    watch = WatchSet(max_watched_mints=1)
+    book = MintBook(watch=watch)
+    assert book.admit_created("M1", TS) is True
+    assert book.admit_created("M2", TS) is True
+    assert book.record("M1") is None
+    record = book.record("M2")
+    assert record is not None and record.mint == "M2"
+    assert len(book) == 1
+    assert watch.rotated == 1
+    assert watch.overflow == 0
 
 
 def test_duplicate_creation_is_idempotent() -> None:

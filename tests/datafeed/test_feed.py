@@ -612,7 +612,7 @@ async def test_portal_creation_admits_watch_and_publishes_token_created(tmp_path
 async def test_portal_overflowing_creation_is_counted_and_not_published(tmp_path: Path) -> None:
     transport = Transport()
     watch = WatchSet(max_watched_mints=1)
-    assert watch.admit_candidate(OTHER) is True
+    assert watch.pin(OTHER) is True
     create = {"txType": "create", "mint": MINT, "name": "C", "symbol": "C", "signature": "S"}
     feed, _, supervisor, bus, book = _portal(
         tmp_path, transport=transport, watch=watch, frames=ScriptedFrames([create])
@@ -621,6 +621,27 @@ async def test_portal_overflowing_creation_is_counted_and_not_published(tmp_path
     assert book.record(MINT) is None
     assert _kinds(bus, EventKind.token_created) == []
     assert watch.overflow == 1
+    supervisor.close()
+
+
+async def test_portal_full_candidate_set_rotates_and_admits_the_new_launch(
+    tmp_path: Path,
+) -> None:
+    transport = Transport()
+    watch = WatchSet(max_watched_mints=1)
+    assert watch.admit_candidate(OTHER) is True
+    create = {"txType": "create", "mint": MINT, "name": "C", "symbol": "C", "signature": "S"}
+    feed, _, supervisor, bus, book = _portal(
+        tmp_path, transport=transport, watch=watch, frames=ScriptedFrames([create])
+    )
+    await feed.pump_once()
+    record = book.record(MINT)
+    assert record is not None and record.mint == MINT
+    assert book.record(OTHER) is None
+    (event,) = _kinds(bus, EventKind.token_created)
+    assert event.entity_id == MINT  # type: ignore[attr-defined]
+    assert watch.rotated == 1
+    assert watch.overflow == 0
     supervisor.close()
 
 

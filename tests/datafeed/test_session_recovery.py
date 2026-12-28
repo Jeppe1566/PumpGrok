@@ -199,6 +199,62 @@ async def test_failed_connect_neither_poisons_the_session_nor_breaks_aclose() ->
     assert attempts == 2
 
 
+class _InvalidStatus(Exception):
+    """Stand-in for websockets.exceptions.InvalidStatus on a refused upgrade."""
+
+
+class _InvalidStatusConnect:
+    async def __aenter__(self) -> _FakeSocket:
+        raise _InvalidStatus("HTTP 403")
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+async def test_failed_reconnect_does_not_raise_attribute_error_on_none_socket(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A drop followed by InvalidStatus must back off without reading a None socket."""
+    create = {"txType": "create", "mint": "MINT1", "signature": "sig1"}
+
+    def replies_1(frame: dict[str, object]) -> list[object]:
+        return [*_portal_replies(frame), create, _DIE]
+
+    socket_1 = _FakeSocket(replies_1)
+    socket_ok = _FakeSocket(_portal_replies)
+    attempts = 0
+    clock = _RecordingClock()
+
+    def connect_fn(url: str, **kwargs: object) -> Any:
+        del url, kwargs
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return _FakeConnect(socket_1)
+        if attempts == 2:
+            return _InvalidStatusConnect()
+        return _FakeConnect(socket_ok)
+
+    session = WebsocketSession(_PORTAL_URL, clock=clock, connect_fn=connect_fn)
+    try:
+        ack = await session.send({"method": "subscribeNewToken"}, is_response=_is_ack)
+        assert ack["message"] == "Successfully subscribed: subscribeNewToken"
+        frames = session.frames()
+        assert await anext(frames) == create
+        # The first socket has died; reconnect hits InvalidStatus, then a later
+        # attempt succeeds. The reader must not raise AttributeError on None.
+        for _ in range(50):
+            if attempts >= 3 and session.reconnects >= 1:
+                break
+            await asyncio.sleep(0)
+        await frames.aclose()
+    finally:
+        await session.aclose()
+    assert attempts >= 3
+    assert session.reconnects >= 1
+    assert not any("AttributeError" in record.getMessage() for record in caplog.records)
+
+
 async def test_aclose_after_a_failed_connect_does_not_raise() -> None:
     """aclose() on a session whose only connect failed must be clean."""
 
