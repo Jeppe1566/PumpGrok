@@ -1,0 +1,24 @@
+{
+  "task_id": "operator-signing",
+  "bot": "bot-04-sniper",
+  "branch": "bot-04-sniper/operator-signing-ea91",
+  "approved_by": "",
+  "commands": [
+    {
+      "id": "sniper-live-gate",
+      "cmd": "uv run pytest -q --tb=line --no-cov tests/execution/test_live_gate_fails_fast.py",
+      "exit_code": 0,
+      "log": "24 passed on this branch against current main product code"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "live confirm still records a paper-mode confirmation. The test accepts the existing HMAC record and a later SSHSIG record.",
+      "evidence_command_index": 0
+    }
+  ],
+  "unverified": [
+    "approved_by is blank until a human reviewer fills it.",
+    "The full make check suite was run on the risk branch that contains the implementation, not on this branch alone."
+  ]
+}
