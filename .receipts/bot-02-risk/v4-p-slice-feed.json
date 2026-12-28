@@ -1,0 +1,67 @@
+{
+  "task_id": "v4-p-slice-feed",
+  "bot": "bot-02-risk",
+  "branch": "bot-02-risk/fix-slice-refund-and-feed-disk",
+  "approved_by": "human:operator (owner request 2026-12-26: refund rejected buys and closed positions, bound live serve feed.jsonl; fail-closed unknown outcomes)",
+  "commands": [
+    {
+      "cmd": "uv run ruff check .",
+      "exit_code": 0
+    },
+    {
+      "cmd": "uv run ruff format --check .",
+      "exit_code": 0
+    },
+    {
+      "cmd": "uv run mypy src/",
+      "exit_code": 0
+    },
+    {
+      "cmd": "uv run pytest -q -m 'not slow' --cov=pumpgrok",
+      "exit_code": 0,
+      "note": "coverage 89.96%, above the 89.9 floor; slow tests were not selected"
+    },
+    {
+      "cmd": "./scripts/check.sh",
+      "exit_code": 0
+    },
+    {
+      "cmd": "uv run pytest -q tests/datafeed/test_serve_slice.py",
+      "exit_code": 0,
+      "note": "slice refund, unknown, in_flight, and unexpected-exception cases"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "ruff check reports no findings on this tree.",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "ruff format --check reports the tree is formatted.",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "mypy on src/ exits 0.",
+      "evidence_command_index": 2
+    },
+    {
+      "claim": "The non-slow pytest suite with coverage exits 0 and reaches the 89.9 percent floor (89.96 percent).",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "scripts/check.sh exits 0.",
+      "evidence_command_index": 4
+    },
+    {
+      "claim": "Slice tests cover refused and proven-reject refunds, and keep the slice reserved on OrderUnknownError, in_flight, and unexpected exceptions.",
+      "evidence_command_index": 5
+    }
+  ],
+  "unverified": [
+    "No live pumpgrok live serve session was run against https://mainnet.helius-rpc.com.",
+    "The 64 MiB continuous-serve feed cap was not observed on a multi-hour live paper process.",
+    "The slow soak suite was not run.",
+    "Event-desk routing was not changed; only the live-serve path releases slice capital after a proven refuse or reject.",
+    "pip-audit was not re-run on this follow-up; the prior receipt recorded a clean audit of the same lockfile."
+  ]
+}

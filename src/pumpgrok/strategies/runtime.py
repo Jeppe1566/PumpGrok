@@ -3,9 +3,12 @@
 :class:`StrategyRuntime` is the only entry point that drives strategies:
 for each tape tick it calls ``on_tick`` on every registered strategy,
 then ``decide`` once per strategy with a frozen context, and charges each
-emitted :class:`~pumpgrok.strategies.base.Intent` against the strategy's
-capital slice in the allocation. An over-slice Intent raises
-:class:`AllocationError` (fail closed, never borrows across slices).
+emitted buy :class:`~pumpgrok.strategies.base.Intent` against the strategy's
+capital slice in the allocation. Sell intents do not consume the slice.
+An over-slice buy raises :class:`AllocationError` (fail closed, never
+borrows across slices). The live serve path returns the reservation
+through :meth:`Allocation.release` when a buy is refused or rejected, and
+again when the filled position closes.
 Hooks see the tape as of the current tick (prefix containment), so a
 hook cannot observe a future tick through the context. Contexts are
 frozen dataclasses, so mutation raises ``FrozenInstanceError``. The
@@ -73,7 +76,8 @@ class StrategyRuntime:
                 raise ValueError(
                     f"strategy {strategy_id!r} emitted an intent for {intent.strategy_id!r}"
                 )
-            self._allocation.spend(intent.strategy_id, intent.size_lamports)
+            if intent.side == "buy":
+                self._allocation.spend(intent.strategy_id, intent.size_lamports)
             intents.append(intent)
         return intents
 
